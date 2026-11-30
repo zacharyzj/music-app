@@ -91,7 +91,12 @@ impl Release {
                 };
                 Some((rank, asset))
             })
-            .max_by_key(|(rank, _)| *rank)?;
+            .max_by_key(|(rank, asset)| {
+                (
+                    *rank,
+                    os == "windows" && asset.name.to_ascii_lowercase().ends_with(".exe"),
+                )
+            })?;
         let direct = rank > 0;
         // The tag and filename above are taken from an uploaded player asset
         // in this repository. Plugin-only releases never reach this point.

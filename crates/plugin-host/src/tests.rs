@@ -28,6 +28,70 @@ fn module(source: &str) -> Package {
 }
 
 #[test]
+fn qishui_public_pages_keep_exact_ids_and_play_the_declared_excerpt() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let bytes = bundle(Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../plugins/qishui-js"
+    )))?;
+    let package = Package::read(&bytes)?;
+    assert!(
+        !package
+            .manifest
+            .capabilities
+            .iter()
+            .any(|c| c == "download")
+    );
+    let mut s = session(package, directory.path());
+    let id = "7512772704484722704";
+    let other = "7512772704484722705";
+    let playlist = "7203983736064622592";
+    let url = format!("https://music.douyin.com/qishui/share/track?track_id={id}");
+    let other_url = format!("https://music.douyin.com/qishui/share/track?track_id={other}");
+    let list_url = format!("https://music.douyin.com/qishui/share/playlist?playlist_id={playlist}");
+    let page = |kind: &str, data: Value| json!({"_text":format!("<script>_ROUTER_DATA = {};\nfunction hydrate() {{}}</script>", json!({"loaderData":{kind:data}}))});
+    let track = json!({"id":id,"name":"样例歌曲","artists":[{"name":"歌手"}],"vid":"full","preview":{"vid":"clip","duration":60000},"duration":200000,"label_info":{"only_vip_playable":true}});
+    let option = json!({"trackInfo":track,"hasCopyright":true,"encrypt":false,"status_code":0,"group_playable_level":"pay","vid":"clip","url":"https://v3-luna.douyinvod.com/sample.m4a","offsetStart":30,"offsetDuration":60,
+        "lyrics":{"sentences":[{"startMs":0,"endMs":3000,"text":"before"},{"startMs":30500,"endMs":33000,"text":"during"},{"startMs":91000,"endMs":92000,"text":"after"}]}});
+    let mut locked = option.clone();
+    locked["trackInfo"]["id"] = json!(other);
+    locked["vid"] = json!("full");
+    s.host.borrow_mut().fixture = Some(json!({
+        "https://qishui.douyin.com/s/Example/":{"_location":url},
+        "https://qishui.douyin.com/s/Foreign/":{"_location":"https://example.org/private"},
+        url:page("track_page",json!({"audioWithLyricsOption":option})),
+        other_url:page("track_page",json!({"audioWithLyricsOption":locked})),
+        (list_url.as_str()):page("playlist_page",json!({"playlistInfo":{"id":playlist,"title":"精选","count_tracks":2},"medias":[{"entity":{"track":track}}]})),
+    }));
+    let search = |q: &str| Request::new("search", json!({"query":q,"kind":"track"}));
+    let exact = s.call(search("复制链接 https://qishui.douyin.com/s/Example/"))?;
+    let row = &exact["items"][0];
+    assert_eq!(row["key"], json!({"source":"qishui","id":id}));
+    assert_eq!(row["duration_ms"], 60000);
+    assert_eq!(row["downloadable"], false);
+    assert_eq!(
+        s.call(Request::new("stream", json!({"id":id})))?["url"],
+        option["url"]
+    );
+    assert_eq!(
+        s.call(Request::new("lyrics", json!({"id":id})))?["lrc"],
+        "[00:00.50]during"
+    );
+    assert_eq!(s.call(search("样例 歌手"))?["items"][0]["key"]["id"], id);
+    assert_eq!(
+        s.call(Request::new("playlist", json!({"id":list_url})))?["title"],
+        "精选（公开页 1 首）"
+    );
+    assert_eq!(s.call(search(other))?["items"][0]["unavailable"], true);
+    assert!(s.call(Request::new("stream", json!({"id":other}))).is_err());
+    assert!(
+        s.call(search("https://qishui.douyin.com/s/Foreign/"))
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn netease_cloud_upload_preserves_ids_and_requires_the_same_account() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let package = upstream();

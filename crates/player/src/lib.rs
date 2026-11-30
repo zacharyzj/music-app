@@ -1,6 +1,8 @@
 mod audio;
 mod inline;
 mod output;
+#[cfg(windows)]
+mod portable;
 mod video;
 use anyhow::{Result, anyhow};
 pub use audio::{Equalizer, Gains, Normalization, Outputs};
@@ -181,13 +183,25 @@ unsafe fn run(
         } else {
             "libmpv.so.2"
         };
-        let exe = std::env::current_exe()?.parent().unwrap().join(default);
-        let lib = Library::new(path.unwrap_or(if exe.exists() {
-            &exe
+        let exe = std::env::current_exe()?;
+        let sibling = exe.with_file_name(default);
+        #[cfg(windows)]
+        let bundled = if path.is_none() {
+            portable::library(&exe)?
         } else {
-            Path::new(default)
-        }))
-        .map_err(|e| anyhow!("无法加载 libmpv（{default}）：{e}"))?;
+            None
+        };
+        #[cfg(not(windows))]
+        let bundled: Option<std::path::PathBuf> = None;
+        let location = path.or(bundled.as_deref()).unwrap_or_else(|| {
+            if sibling.is_file() {
+                &sibling
+            } else {
+                Path::new(default)
+            }
+        });
+        let lib =
+            Library::new(location).map_err(|e| anyhow!("无法加载 libmpv（{default}）：{e}"))?;
         #[cfg(target_os = "android")]
         {
             let set_vm = lib

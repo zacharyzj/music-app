@@ -10,6 +10,9 @@ serde_json.workspace = true
 tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
+directories = "6"
+sha2 = "0.10"
+zip = { version = "2.4", default-features = false, features = ["deflate"] }
 windows = { version = "0.62", features = ["Win32_Media_Audio", "Win32_System_Com"] }
 
 [target.'cfg(target_os = "android")'.dependencies]

@@ -1,0 +1,14 @@
+{
+  "id": "qishui",
+  "name": "汽水音乐",
+  "version": "1.0.0",
+  "description": "检索精选公开歌单，也可粘贴汽水歌曲或歌单分享链接。播放官方分享页开放的音频，支持同步歌词。",
+  "main": "index.js",
+  "playback": "stream",
+  "capabilities": ["anonymous", "readOnly"],
+  "permissions": {
+    "network": ["music.douyin.com", "qishui.douyin.com"],
+    "media": ["*.douyinvod.com", "*.douyinpic.com"]
+  },
+  "navigation": [{"builtin": "home"}]
+}

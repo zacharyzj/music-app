@@ -60,6 +60,17 @@ fn compares_player_versions_independently_of_plugins_and_release_order() -> Resu
 
 #[test]
 fn selects_an_uploaded_package_for_the_os_and_cpu_or_the_real_release_page() -> Result<()> {
+    let portable = release(
+        "v1.1.0",
+        &["MusicPlayer-windows-x64.exe", "MusicPlayer-windows-x64.zip"],
+    );
+    assert!(
+        portable
+            .player("windows", "x86_64")
+            .unwrap()
+            .url
+            .ends_with(".exe")
+    );
     let releases = [
         release(
             "v1.1.0",

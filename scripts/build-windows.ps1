@@ -72,29 +72,48 @@ function Move-ToRetired([IO.FileSystemInfo]$entry) {
         return $false
     }
 }
+function Move-StagedOutput([IO.FileSystemInfo]$source, [string]$destination) {
+    Assert-PackagePath $source.FullName
+    Assert-PackagePath $destination
+    for ($attempt = 0; ; $attempt++) {
+        try { $source.MoveTo($destination); return }
+        catch [IO.IOException], [UnauthorizedAccessException] {
+            if ($attempt -ge 12) { throw }
+            # Windows can briefly hold a newly written executable after its stream closes.
+            Start-Sleep -Milliseconds 400
+        }
+    }
+}
 function Install-PendingPackage {
     $manifest = Get-Content -Raw -LiteralPath (Join-Path $pending 'outputs.json') | ConvertFrom-Json
     $player = $manifest.player
     if ($player -notmatch '^MusicPlayer-windows-x64(?:-[a-z0-9.-]+)?$') { throw 'Invalid portable directory name' }
-    $package = Join-Path $pending $player
-    $record = Join-Path $pending 'installed-as.txt'
     $deferred = @()
-    if ([IO.Directory]::Exists($package)) {
-        $name = $player
-        $suffix = 2
-        while ($true) {
-            $destination = Join-Path $dist $name
-            Assert-PackagePath $destination
-            $old = Get-Item -LiteralPath $destination -Force -ErrorAction SilentlyContinue
-            if (!$old -or (Move-ToRetired $old)) { break }
-            $deferred += $name
-            $name = "$player-$suffix"
-            $suffix++
+    $installed = @()
+    # An interrupted older package can contain the directory without a single-file EXE.
+    foreach ($extension in @('', '.exe')) {
+        $source = Join-Path $pending "$player$extension"
+        $record = Join-Path $pending "installed-as$extension.txt"
+        $item = Get-Item -LiteralPath $source -Force -ErrorAction SilentlyContinue
+        if ($item) {
+            $name = "$player$extension"
+            $suffix = 2
+            while ($true) {
+                $destination = Join-Path $dist $name
+                Assert-PackagePath $destination
+                $old = Get-Item -LiteralPath $destination -Force -ErrorAction SilentlyContinue
+                if (!$old -or (Move-ToRetired $old)) { break }
+                $deferred += $name
+                $name = "$player-$suffix$extension"
+                $suffix++
+            }
+            [IO.File]::WriteAllText($record, $name)
+            Move-StagedOutput $item $destination
         }
-        [IO.File]::WriteAllText($record, $name)
-        [IO.Directory]::Move($package, $destination)
+        if ([IO.File]::Exists($record)) {
+            $installed += [IO.File]::ReadAllText($record)
+        }
     }
-    $installed = [IO.File]::ReadAllText($record)
     # Install complete files atomically, then publish the index that refers to them.
     foreach ($name in $manifest.files) {
         if ($name -notmatch '^[a-z0-9.-]+\.zip$|^plugins\.json$') { throw 'Invalid package filename' }
@@ -111,7 +130,7 @@ function Install-PendingPackage {
     Assert-PackagePath $done
     [IO.Directory]::Move($pending, $done)
 
-    $keep = @($installed, 'native', 'android') + $manifest.files + $deferred
+    $keep = $installed + @('native', 'android') + $manifest.files + $deferred
     foreach ($entry in ([IO.DirectoryInfo]$dist).GetFileSystemInfos()) {
         if ($keep -notcontains $entry.Name) { $null = Move-ToRetired $entry }
     }
@@ -122,7 +141,7 @@ function Install-PendingPackage {
         try { Remove-PackageTree $entry }
         catch { Write-Warning "Cleanup will be retried on the next run: $_" }
     }
-    Write-Output "Portable: dist/$installed; ZIP: dist/$player.zip; optional sources: dist/*.ypm.zip; online index: dist/plugins.json"
+    Write-Output "Player outputs: $($installed -join ', '), $player.zip in dist/"
 }
 
 [IO.Directory]::CreateDirectory($work) | Out-Null
@@ -159,11 +178,25 @@ try {
     Copy-Item -LiteralPath 'docs' -Destination $package -Recurse
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::CreateFromDirectory($package, "$package.zip")
+    Copy-Item -LiteralPath (Join-Path $package 'music-app.exe') -Destination "$package.exe"
+    $digest = (Get-FileHash -LiteralPath $mpv -Algorithm SHA256).Hash.ToLowerInvariant()
+    $stream = [IO.File]::Open("$package.exe", 'Open', 'ReadWrite', 'None')
+    try {
+        $null = $stream.Seek(0, [IO.SeekOrigin]::End)
+        $archive = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Create, $true)
+        try {
+            $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $mpv, 'mpv-2.dll')
+            $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $package 'THIRD_PARTY_NOTICES.md'), 'THIRD_PARTY_NOTICES.md')
+            $entry = $archive.CreateEntry('mpv-2.dll.sha256').Open()
+            try { $entry.Write([Text.Encoding]::ASCII.GetBytes($digest), 0, $digest.Length) }
+            finally { $entry.Dispose() }
+        } finally { $archive.Dispose() }
+    } finally { $stream.Dispose() }
     $files = @((Get-ChildItem -LiteralPath $next -Filter '*.zip' -File).Name) + 'plugins.json'
     if (![IO.File]::Exists((Join-Path $next 'plugins.json'))) { throw 'Missing plugin index' }
     [IO.File]::WriteAllText((Join-Path $next 'outputs.json'), (@{player = $OutputName; files = $files} | ConvertTo-Json))
     # Once staged, an interrupted installation can finish on the next invocation.
-    [IO.Directory]::Move($next, $pending)
+    Move-StagedOutput ([IO.DirectoryInfo]$next) $pending
     Install-PendingPackage
 } finally {
     $lock.Dispose()

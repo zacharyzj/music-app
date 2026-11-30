@@ -19,6 +19,7 @@ fn main() -> Result<()> {
                 "plugins/audius-js",
                 "plugins/bilibili-js",
                 "plugins/24bit-js",
+                "plugins/qishui-js",
             ] {
                 let bytes = music_plugin_host::bundle(std::path::Path::new(directory))?;
                 let m = music_plugin_host::manifest(&bytes)?;

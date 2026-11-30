@@ -19,6 +19,26 @@ use std::{
 };
 pub use storage::Storage;
 
+// A plugin can inspect a share link's destination without forwarding its headers or cookies.
+fn manual_redirect(
+    request: &Value,
+    status: u16,
+    location: Option<&str>,
+    network: &[String],
+) -> Result<Value> {
+    ensure!(
+        request["redirect"] == "manual" && request["method"] == "GET",
+        "插件请求不允许跨地址重定向"
+    );
+    let base = url::Url::parse(request["url"].as_str().unwrap_or(""))?;
+    let target = base.join(location.ok_or_else(|| anyhow!("分享链接缺少跳转地址"))?)?;
+    ensure!(
+        allowed(target.as_str(), network),
+        "跳转目标不在插件声明的域名内"
+    );
+    Ok(json!({"status":status,"headers":{"location":target.as_str()},"cookies":[],"body":""}))
+}
+
 struct ModuleFiles(Rc<BTreeMap<String, Vec<u8>>>);
 impl rquickjs::loader::Resolver for ModuleFiles {
     fn resolve<'js>(
@@ -166,6 +186,14 @@ impl Host {
                             "Unexpected fixture POST body"
                         );
                     }
+                    if let Some(location) = body["_location"].as_str() {
+                        return manual_redirect(
+                            &v,
+                            302,
+                            Some(location),
+                            &self.package.manifest.network,
+                        );
+                    }
                     let content = body["_text"]
                         .as_str()
                         .map(str::to_owned)
@@ -203,10 +231,17 @@ impl Host {
                     anyhow!("HTTPS 请求失败：{detail:#}")
                 })?;
                 let status = response.status().as_u16();
-                ensure!(
-                    !response.status().is_redirection(),
-                    "插件请求不允许跨地址重定向"
-                );
+                if response.status().is_redirection() {
+                    return manual_redirect(
+                        &v,
+                        status,
+                        response
+                            .headers()
+                            .get(reqwest::header::LOCATION)
+                            .and_then(|h| h.to_str().ok()),
+                        &self.package.manifest.network,
+                    );
+                }
                 let cookies: Vec<_> = response
                     .headers()
                     .get_all("set-cookie")
