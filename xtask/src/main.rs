@@ -20,6 +20,7 @@ fn main() -> Result<()> {
                 "plugins/bilibili-js",
                 "plugins/24bit-js",
                 "plugins/qishui-js",
+                "plugins/qqmusic-js",
             ] {
                 let bytes = music_plugin_host::bundle(std::path::Path::new(directory))?;
                 let m = music_plugin_host::manifest(&bytes)?;
@@ -51,6 +52,113 @@ fn main() -> Result<()> {
                 output.join("plugins.json"),
                 serde_json::to_vec_pretty(&Catalog { schema: 1, plugins })?,
             )?;
+        }
+        Some("render-qr") => {
+            use std::io::Read;
+            let destination = args
+                .get(1)
+                .ok_or_else(|| anyhow::anyhow!("Missing QR output path"))?;
+            let mut value = String::new();
+            std::io::stdin().take(8193).read_to_string(&mut value)?;
+            anyhow::ensure!(value.len() <= 8192, "QR input is too large");
+            let code = qrcode::QrCode::new(value.trim())?;
+            std::fs::write(
+                destination,
+                code.render::<qrcode::render::svg::Color>()
+                    .min_dimensions(320, 320)
+                    .build(),
+            )?;
+        }
+        Some("qishui-import-session") => {
+            use std::io::Read;
+            let root = std::path::Path::new(
+                args.get(1)
+                    .ok_or_else(|| anyhow::anyhow!("Missing application data directory"))?,
+            );
+            let bytes = std::fs::read(root.join("plugins/qishui.ypm.zip"))?;
+            anyhow::ensure!(
+                music_plugin_host::manifest(&bytes)?.id == "qishui",
+                "No Qishui plugin is installed in this directory"
+            );
+            let mut payload = String::new();
+            std::io::stdin().take(65537).read_to_string(&mut payload)?;
+            anyhow::ensure!(payload.len() <= 65536, "Session input is too large");
+            let value: serde_json::Value = serde_json::from_str(&payload)?;
+            let cookies = value["cookies"]
+                .as_object()
+                .ok_or_else(|| anyhow::anyhow!("Missing session cookies"))?;
+            anyhow::ensure!(
+                cookies.len() <= 128
+                    && cookies.iter().all(|(name, value)| {
+                        !name.is_empty()
+                            && name
+                                .bytes()
+                                .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
+                            && value.as_str().is_some_and(|v| {
+                                !v.is_empty() && v.bytes().all(|c| c > 32 && c < 127 && c != b';')
+                            })
+                    }),
+                "Invalid session cookies"
+            );
+            anyhow::ensure!(
+                ["sessionid", "sessionid_ss"].iter().any(|name| cookies
+                    .get(*name)
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|v| !v.is_empty())),
+                "No authenticated session was issued"
+            );
+            let user = serde_json::json!({"id":value["user"]["id"].as_str().unwrap_or("qishui"),"name":value["user"]["name"].as_str().unwrap_or("汽水音乐账号")});
+            let mut storage =
+                music_plugin_host::Storage::open(&root.join("plugin-data"), "qishui")?;
+            let session = serde_json::json!({"cookies":cookies,"user":user});
+            storage.set("session", session.clone())?;
+            anyhow::ensure!(
+                music_plugin_host::Storage::open(&root.join("plugin-data"), "qishui")?
+                    .get("session")
+                    == session,
+                "The encrypted Qishui account could not be read back"
+            );
+            println!("Authenticated Qishui session saved in encrypted plugin storage");
+        }
+        Some("qishui-account-status") => {
+            let root = std::path::Path::new(
+                args.get(1)
+                    .ok_or_else(|| anyhow::anyhow!("Missing application data directory"))?,
+            );
+            anyhow::ensure!(
+                root.join("plugin-data/qishui.enc").is_file(),
+                "No Qishui plugin state exists in this directory"
+            );
+            let bytes = std::fs::read(root.join("plugins/qishui.ypm.zip"))?;
+            anyhow::ensure!(
+                music_plugin_host::manifest(&bytes)?.id == "qishui",
+                "The installed plugin is not Qishui"
+            );
+            let account = music_plugin_host::Runtime::new().call(
+                &bytes,
+                &root.join("plugin-data"),
+                music_core::Request::new("account", serde_json::json!({})),
+            )?;
+            anyhow::ensure!(
+                account["id"].as_str().is_some_and(|id| !id.is_empty()),
+                "The installed Qishui plugin did not read a saved account"
+            );
+            println!("The installed Qishui plugin can read the encrypted account");
+        }
+        Some("qishui-login-diagnostics") => {
+            let root = std::path::Path::new(
+                args.get(1)
+                    .ok_or_else(|| anyhow::anyhow!("Missing application data directory"))?,
+            );
+            anyhow::ensure!(
+                root.join("plugin-data/qishui.enc").is_file(),
+                "No Qishui plugin state exists in this directory"
+            );
+            let storage = music_plugin_host::Storage::open(&root.join("plugin-data"), "qishui")?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&storage.get("loginDiagnostics"))?
+            );
         }
         Some("probe") => {
             let source = args
@@ -206,7 +314,7 @@ fn main() -> Result<()> {
             None,
         )?,
         _ => bail!(
-            "Usage: cargo xtask plugin [output-dir] | probe [query] [--source id] [--play] | probe-account <app-data-dir> | play <file>"
+            "Usage: cargo xtask plugin [output-dir] | probe [query] [--source id] [--play] | probe-account <app-data-dir> | qishui-login-diagnostics <app-data-dir> | qishui-account-status <app-data-dir> | qishui-import-session <app-data-dir> (JSON on stdin) | render-qr <svg-path> (text on stdin) | play <file>"
         ),
     };
     Ok(())

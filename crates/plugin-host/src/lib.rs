@@ -19,15 +19,17 @@ use std::{
 };
 pub use storage::Storage;
 
-// A plugin can inspect a share link's destination without forwarding its headers or cookies.
+// Manual redirects expose the response only; the host never forwards credentials.
 fn manual_redirect(
     request: &Value,
     status: u16,
     location: Option<&str>,
     network: &[String],
+    cookies: &[String],
 ) -> Result<Value> {
     ensure!(
-        request["redirect"] == "manual" && request["method"] == "GET",
+        request["redirect"] == "manual"
+            && matches!(request["method"].as_str(), Some("GET" | "POST")),
         "插件请求不允许跨地址重定向"
     );
     let base = url::Url::parse(request["url"].as_str().unwrap_or(""))?;
@@ -36,7 +38,7 @@ fn manual_redirect(
         allowed(target.as_str(), network),
         "跳转目标不在插件声明的域名内"
     );
-    Ok(json!({"status":status,"headers":{"location":target.as_str()},"cookies":[],"body":""}))
+    Ok(json!({"status":status,"headers":{"location":target.as_str()},"cookies":cookies,"body":""}))
 }
 
 struct ModuleFiles(Rc<BTreeMap<String, Vec<u8>>>);
@@ -161,6 +163,29 @@ impl Host {
                 #[cfg(test)]
                 if let Some(fixture) = self.fixture.as_mut() {
                     let path = url.split("/eapi/").nth(1).unwrap_or(url);
+                    let rpc_path = v["body"]
+                        .as_str()
+                        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                        .and_then(|body| {
+                            let request = body
+                                .as_object()?
+                                .values()
+                                .find(|value| value["module"].is_string())?;
+                            Some(format!(
+                                "{url}#{}/{}",
+                                request["module"].as_str()?,
+                                request["method"].as_str()?
+                            ))
+                        });
+                    let path = rpc_path
+                        .as_deref()
+                        .filter(|key| fixture.get(*key).is_some())
+                        .unwrap_or(path);
+                    let path = if fixture.get(path).is_some() {
+                        path
+                    } else {
+                        path.split('?').next().unwrap_or(path)
+                    };
                     let value = fixture
                         .get_mut(path)
                         .ok_or_else(|| anyhow!("Unexpected fixture URL: {path}"))?;
@@ -178,6 +203,9 @@ impl Host {
                             "Unexpected fixture cookie"
                         );
                     }
+                    if let Some(expected) = body["_expectUrlContains"].as_str() {
+                        ensure!(url.contains(expected), "Unexpected fixture URL parameters");
+                    }
                     if let Some(expected) = body.get("_expectBody") {
                         ensure!(
                             v["method"] == "POST"
@@ -186,21 +214,45 @@ impl Host {
                             "Unexpected fixture POST body"
                         );
                     }
+                    if let Some(expected) = body["_expectParam"].as_object() {
+                        let sent: Value = serde_json::from_str(v["body"].as_str().unwrap_or(""))?;
+                        let request = sent
+                            .as_object()
+                            .and_then(|value| {
+                                value.values().find(|value| value["module"].is_string())
+                            })
+                            .ok_or_else(|| anyhow!("Missing fixture RPC request"))?;
+                        for (key, value) in expected {
+                            ensure!(
+                                request["param"][key] == *value,
+                                "Unexpected fixture RPC parameter: {key}"
+                            );
+                        }
+                    }
+                    if body["_expectNoComm"] == true {
+                        let sent: Value = serde_json::from_str(v["body"].as_str().unwrap_or(""))?;
+                        ensure!(sent.get("comm").is_none(), "Unexpected fixture comm block");
+                    }
+                    if let Some(expected) = body["_expectForm"].as_str() {
+                        ensure!(v["body"] == expected, "Unexpected fixture form body");
+                    }
+                    let cookies: Vec<String> =
+                        serde_json::from_value(body.get("_cookies").cloned().unwrap_or(json!([])))?;
                     if let Some(location) = body["_location"].as_str() {
                         return manual_redirect(
                             &v,
                             302,
                             Some(location),
                             &self.package.manifest.network,
+                            &cookies,
                         );
                     }
-                    let content = body["_text"]
+                    let content = body["_base64"]
                         .as_str()
+                        .or_else(|| body["_text"].as_str())
                         .map(str::to_owned)
                         .unwrap_or_else(|| body.to_string());
-                    return Ok(
-                        json!({"status":200,"headers":{},"cookies":body.get("_cookies").cloned().unwrap_or(json!([])),"body":content}),
-                    );
+                    return Ok(json!({"status":200,"headers":{},"cookies":cookies,"body":content}));
                 }
                 let method =
                     reqwest::Method::from_bytes(v["method"].as_str().unwrap_or("GET").as_bytes())?;
@@ -231,6 +283,12 @@ impl Host {
                     anyhow!("HTTPS 请求失败：{detail:#}")
                 })?;
                 let status = response.status().as_u16();
+                let cookies: Vec<_> = response
+                    .headers()
+                    .get_all("set-cookie")
+                    .iter()
+                    .filter_map(|h| h.to_str().ok().map(str::to_owned))
+                    .collect();
                 if response.status().is_redirection() {
                     return manual_redirect(
                         &v,
@@ -240,14 +298,9 @@ impl Host {
                             .get(reqwest::header::LOCATION)
                             .and_then(|h| h.to_str().ok()),
                         &self.package.manifest.network,
+                        &cookies,
                     );
                 }
-                let cookies: Vec<_> = response
-                    .headers()
-                    .get_all("set-cookie")
-                    .iter()
-                    .filter_map(|h| h.to_str().ok().map(str::to_owned))
-                    .collect();
                 let headers: BTreeMap<_, _> = response
                     .headers()
                     .iter()
@@ -257,10 +310,16 @@ impl Host {
                             .map(|v| (k.as_str().to_owned(), v.to_owned()))
                     })
                     .collect();
-                let mut body = String::new();
+                let mut bytes = Vec::new();
                 response
                     .take(MAX_MESSAGE as u64 + 1)
-                    .read_to_string(&mut body)?;
+                    .read_to_end(&mut bytes)?;
+                ensure!(bytes.len() <= MAX_MESSAGE, "响应过大");
+                let body = if v["responseType"] == "base64" {
+                    base64::engine::general_purpose::STANDARD.encode(bytes)
+                } else {
+                    String::from_utf8(bytes)?
+                };
                 ensure!(body.len() <= MAX_MESSAGE, "响应过大");
                 Ok(json!({"status":status,"headers":headers,"cookies":cookies,"body":body}))
             }

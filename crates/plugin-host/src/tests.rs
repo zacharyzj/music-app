@@ -1,4 +1,5 @@
 use super::*;
+mod providers;
 fn upstream() -> Package {
     Package::read(
         &bundle(Path::new(concat!(

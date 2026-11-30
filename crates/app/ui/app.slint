@@ -1057,9 +1057,9 @@ export component AppWindow inherits Window {
                         background:white;border-radius:10px;
                         Image {
                             source:root.qr;image-rendering:pixelated;
-                            // The QR bitmap contains one pixel per module, including its quiet zone.
+                            // Keep generated modules crisp; fit provider PNGs on narrow screens.
                             property <length> grid: max(1, root.qr.width) * 1phx;
-                            width:floor((parent.width - 8px) / self.grid) * self.grid;height:self.width;
+                            width:self.grid <= parent.width - 8px ? floor((parent.width - 8px) / self.grid) * self.grid : parent.width - 8px;height:self.width;
                             x:(parent.width - self.width)/2;y:self.x;
                         }
                     }

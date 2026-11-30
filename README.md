@@ -4,11 +4,11 @@ Music Player 是用 Rust、Slint 和 libmpv 构建的本地优先音乐播放器
 
 ## 下载安装
 
-| 平台 | 0.2.22 正式包 | 使用方式 |
+| 平台 | 0.2.23 正式包 | 使用方式 |
 | --- | --- | --- |
-| Windows x64 | [下载单文件 EXE](https://github.com/zacharyzj/music-app/releases/download/plugins-v0.2.22/MusicPlayer-windows-x64-0.2.22.exe) | 双击运行。首次启动时会将内置的 libmpv 释放到当前用户的缓存目录，后续启动复用同一份 DLL。 |
-| Windows x64 便携目录 | [下载 ZIP](https://github.com/zacharyzj/music-app/releases/download/plugins-v0.2.22/MusicPlayer-windows-x64-0.2.22.zip) | 完整解压后运行 `music-app.exe`。`mpv-2.dll` 和使用文档已放在同一包内。 |
-| Android 8.0 及以上，ARM64 | [下载 APK](https://github.com/zacharyzj/music-app/releases/download/plugins-v0.2.22/MusicPlayer-android-arm64-v8a-0.2.22.apk) | 打开 APK，按系统提示安装。已有正式版可直接覆盖升级。 |
+| Windows x64 | [下载单文件 EXE](https://github.com/zacharyzj/music-app/releases/download/plugins-v0.2.23/MusicPlayer-windows-x64-0.2.23.exe) | 双击运行。首次启动时会将内置的 libmpv 释放到当前用户的缓存目录，后续启动复用同一份 DLL。 |
+| Windows x64 便携目录 | [下载 ZIP](https://github.com/zacharyzj/music-app/releases/download/plugins-v0.2.23/MusicPlayer-windows-x64-0.2.23.zip) | 完整解压后运行 `music-app.exe`。`mpv-2.dll` 和使用文档已放在同一包内。 |
+| Android 8.0 及以上，ARM64 | [下载 APK](https://github.com/zacharyzj/music-app/releases/download/plugins-v0.2.23/MusicPlayer-android-arm64-v8a-0.2.23.apk) | 打开 APK，按系统提示安装。已有正式版可直接覆盖升级。 |
 
 播放器会在启动时检查 GitHub 正式版。也可以到「设置与插件 → 播放器更新」手动检查。「下载新版」会打开适合当前系统和架构的附件，缺少对应附件时会打开发布页。Windows 用户退出旧播放器后即可换用新文件。[所有版本](https://github.com/zacharyzj/music-app/releases)
 
@@ -26,12 +26,13 @@ Music Player 是用 Rust、Slint 和 libmpv 构建的本地优先音乐播放器
 | --- | --- | --- |
 | 网易云音乐 | 搜索歌曲、歌单、专辑和歌手，查看歌词、排行榜和推荐。登录后可打开每日推荐、喜欢的歌曲、我的歌单和云盘。 | 完整下载和音质取决于账号权限。1.4.0 起支持上传云盘。 |
 | 哔哩哔哩 | 按关键词搜索视频，显示 UP 主和时长。可听音轨或打开视频页，调整进度、倍速和画质。 | 支持游客搜索和扫码登录。可选画质取决于账号与视频。 |
-| 汽水音乐 | 按歌名、歌手或专辑词检索插件首页的精选公开歌单。也可粘贴官方歌曲分享链接或输入歌曲 ID，收听分享页开放的音频并查看同步歌词。 | 游客可用，会员曲按分享页提供的片段试听。支持通过分享链接或 ID 导入歌单中公开可见的曲目。 |
+| QQ 音乐 | 搜索歌曲、专辑、歌手和歌单，查看详情与歌词。登录后可读取喜欢的歌曲和我的歌单，也可按歌单编号或完整分享链接导入本地歌单。 | 支持手机 QQ 扫码登录。播放地址按当前账号权限获取，插件未开放下载。 |
+| 汽水音乐 | 显示真实昵称、喜欢的音乐、我的歌单和账号歌单曲目，曲目行显示红心并支持喜欢/取消喜欢；通过分享链接或 ID 收听公开音频、查看同步歌词和导入公开歌单。 | 已通过官方登录模块验证扫码授权与加密保存；播放器内置的纯 HTTP 扫码仍在调试。当前播放使用分享页开放的音频，会员曲仍可能只有试听片段，尚未接入会员完整播放。 |
 | 24bit 无损音乐 | 按歌名或歌手搜索两个游客曲库，收听歌曲页的公开音轨。 | 下载时核对站点当次游客额度。 |
 | Audius 音乐 | 搜索独立音乐、翻唱和其他作品，支持简繁体歌名。 | 发布者向游客开放完整下载的作品可以保存。 |
 | Incompetech 开放音乐 | 按曲名、乐器或作者搜索 Kevin MacLeod 的作品。 | 可免登录下载 MP3。文件旁的 `.attribution.txt` 保存作者、作品页和 CC BY 4.0 许可链接。 |
 
-在 Android 上登录网易云或哔哩哔哩，会尝试打开对应的官方 App，返回后自动检查登录结果。也可以截取二维码，在官方 App 的「扫一扫」中从相册识别。桌面端可直接用手机扫码。
+Windows 可直接用手机扫码。Android 登录网易云、哔哩哔哩或汽水音乐时，会尝试打开对应的官方 App，返回后自动检查登录结果；也可截屏后用官方 App 的「扫一扫」从相册识别。汽水已通过独立的官方登录模块完成真实扫码、加密导入和账号读取，浏览器登录模块尚未接入播放器内置扫码；Android 的跳转入口已接入，完整登录尚未实机验收。QQ 音乐登录使用手机 QQ：先截屏，再点「打开 QQ」，从扫一扫相册识别并确认，返回播放器后自动检查。两端均支持取消、二维码过期重试和退出账号；登录失败或取消保留原账号。本次插件需配合包含图片二维码支持的新版主程序一起构建。
 
 ## 搜索、歌单与下载
 
@@ -89,7 +90,7 @@ cargo run -p music-app --locked
 `get-mpv.ps1` 下载固定版本的 libmpv 并校验 SHA-256。运行下面的命令，可在 `dist/` 生成单文件 EXE、便携目录与 ZIP、每个来源独立的 `.ypm.zip` 以及 `plugins.json`。
 
 ```powershell
-./scripts/build-windows.ps1 -OutputName MusicPlayer-windows-x64-0.2.22
+./scripts/build-windows.ps1 -OutputName MusicPlayer-windows-x64-0.2.23
 ```
 
 `-Debug` 可生成调试包。打包成功后才清理旧的 Windows 产物，并保留 `dist/native/mpv-2.dll` 和 `dist/android/`。被运行中的播放器占用的旧文件或目录会留到下次成功打包时清理，同名产物被占用时使用带序号的新名称。

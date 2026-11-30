@@ -1,14 +1,14 @@
 {
   "id": "qishui",
   "name": "汽水音乐",
-  "version": "1.0.0",
-  "description": "检索精选公开歌单，也可粘贴汽水歌曲或歌单分享链接。播放官方分享页开放的音频，支持同步歌词。",
+  "version": "1.3.0",
+  "description": "显示真实昵称、喜欢的音乐与我的歌单，支持喜欢和取消喜欢。播放分享页开放的音频；内置扫码登录仍在调试。",
   "main": "index.js",
   "playback": "stream",
-  "capabilities": ["anonymous", "readOnly"],
+  "capabilities": [],
   "permissions": {
-    "network": ["music.douyin.com", "qishui.douyin.com"],
+    "network": ["music.douyin.com", "qishui.douyin.com", "api.qishui.com", "bff-pc.qishui.com"],
     "media": ["*.douyinvod.com", "*.douyinpic.com"]
   },
-  "navigation": [{"builtin": "home"}]
+  "navigation": [{"builtin": "liked"}, {"builtin": "playlists"}, {"builtin": "home"}]
 }

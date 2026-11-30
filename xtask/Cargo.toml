@@ -9,3 +9,4 @@ music-core.workspace = true
 serde_json.workspace = true
 music-player.workspace = true
 tempfile = "3"
+qrcode = {version="0.14",default-features=false,features=["svg"]}

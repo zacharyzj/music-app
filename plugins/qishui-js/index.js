@@ -1,3 +1,8 @@
+export {account, signIn, signOut} from "./account.js";
+export {playlists, isLiked, like} from "./library.js";
+import {detail, favoritePlaylist} from "./library.js";
+import {savedSession} from "./client.js";
+
 const BASE = "https://music.douyin.com/qishui/share/";
 const FEATURED = [
   { id: "7203983736064622592", name: "抖音热歌推荐" },
@@ -5,7 +10,7 @@ const FEATURED = [
 ];
 const ID = /^\d{10,22}$/;
 const PAGE_SIZE = 50;
-const playlists = new Map();
+const playlistCache = new Map();
 let lastSong;
 
 function fromLink(link) {
@@ -84,7 +89,7 @@ async function song(id) {
 }
 
 async function list(id) {
-  const cached = playlists.get(id);
+  const cached = playlistCache.get(id);
   if (cached && cached.until > Date.now()) return cached;
   const page = await sharePage("playlist", id);
   const info = page.playlistInfo;
@@ -99,8 +104,8 @@ async function list(id) {
   const title = info.count_tracks > tracks.length ? name + "（公开页 " + tracks.length + " 首）" : name;
   const result = { id, name, title, tracks, until: Date.now() + 600000 };
   // Keep only a few lists per session and never cache expiring media URLs in them.
-  if (!playlists.has(id) && playlists.size >= 4) playlists.delete(playlists.keys().next().value);
-  playlists.set(id, result);
+  if (!playlistCache.has(id) && playlistCache.size >= 4) playlistCache.delete(playlistCache.keys().next().value);
+  playlistCache.set(id, result);
   return result;
 }
 
@@ -112,9 +117,19 @@ export function home() {
   return { title: "汽水音乐 · 精选公开歌单", playlists: FEATURED };
 }
 
+export async function liked({offset = 0} = {}) {
+  const data = await detail(await favoritePlaylist(), offset);
+  if (data.type !== 1) throw new Error("汽水音乐返回的喜欢歌单类型不一致");
+  return {title:"喜欢的音乐", tracks:data.tracks.map(item).filter(Boolean), more:data.more};
+}
+
 export async function playlist({ id, offset = 0 }) {
   const ref = await reference(String(id).trim(), "playlist");
   if (ref?.kind !== "playlist") throw new Error("请输入汽水歌单编号或分享链接");
+  if (savedSession()) {
+    const data = await detail(ref.id, offset);
+    return {name:data.name, tracks:data.tracks.map(item).filter(Boolean), more:data.more};
+  }
   const data = await list(ref.id);
   return { name: data.title, ...slice(data.tracks, offset) };
 }

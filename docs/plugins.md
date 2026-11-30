@@ -25,13 +25,13 @@ LICENSE
 |---|---|
 | 模块 | `import` / `export`，包内相对引用，持久上下文 |
 | 异步 | Promise、微任务、setTimeout / setInterval 和清除定时器 |
-| HTTP | `fetch` GET/POST、字符串 body、headers、Response.text/json、Headers.get/getSetCookie |
+| HTTP | `fetch` GET/POST、字符串 body、headers、Response.text/json、Headers.get/getSetCookie；`responseType:"base64"` 配合 Response.base64() 获取图片 |
 | 超时 | AbortSignal.timeout；AbortController 的已取消状态检查 |
 | 编码 | URLSearchParams 的构造、append/set/toString |
 | 存储 | `host.storage.get/set/remove`，JSON 值，按插件 ID 隔离 |
 | 加密 | `host.crypto.md5(text)`、`aesEcbEncrypt(key,text)`，AES-128-ECB/PKCS7、大写十六进制 |
 | 设置 | `host.setting(key)`，应用当前提供音质选择 |
-| 登录提示 | `host.signInPrompt({qr,text})` |
+| 登录提示 | `host.signInPrompt({qr,text})`；qr 可为二维码文本或 `data:image/png;base64,...` 图片 |
 | 语言 | `host.language()` 返回 zh-CN，`host.t(text)` 保留中文原文 |
 
 这些是适配接口，不是完整浏览器或 Node.js。没有 DOM、require、原生文件系统、进程或原生扩展。未开放 `host.openURL`、自定义菜单操作、多语言切换及任意设置表单。HTTP 在插件工作线程执行，不阻塞 Slint 主线程；Promise.all 不代表并行网络请求，进行中的阻塞 HTTP 不能由 JS AbortController 即时取消。
@@ -44,9 +44,19 @@ LICENSE
 
 YPM 的 `signIn()` 可以持续等待扫码。宿主将它适配成应用的 `loginStart` / `loginPoll` / `loginCancel`：保留同一 JS Promise 和定时器，每两秒推进一次，转发二维码和状态，最多八分钟。取消会丢弃上下文，不执行挂起回调，保留原账号；重新登录会新建上下文。退出只重置该插件会话。
 
+QQ 音乐通过 QQ 的二维码、状态轮询、check_sig、OAuth 授权码和 QQLogin 接口换取音乐凭据，只有完整取得 musicid 与 musickey 才原子保存会话。二维码 PNG 由宿主转为 Base64，界面仅接受不超过 256 KiB 的编码和 1024×1024 以内的正方形 PNG。Windows 显示二维码；Android 提供打开手机 QQ 的入口，先截屏再从扫一扫相册识别。QQ 搜索接口使用模块同名请求块，不携带通用 comm，页长为 20，其他 RPC 使用 Web 通用参数。
+
+汽水音乐通过官方 passport 接口创建二维码和轮询登录，二维码内容使用 bff-pc.qishui.com 的 scan_login 页。1.1.1 起以本次扫码会话下发的 sessionid 或 sessionid_ss 作为登录凭据，不再要求 QR 状态同时变为 confirmed；仅 scanned 状态而无凭据时仍等待确认。保留 Passport 下发的安全 Cookie，接收确认后的 3xx 响应，并在同源 api.qishui.com 内最多手动跟随四次登录回调。二次验证、拒绝和错误状态不替换原账号。账号资料来自本次授权响应，后续 account 读取本地加密保存的会话，未调用服务端校验接口。当前媒体仍来自公开分享页，尚未实现 PC track_v2 的请求签名与加密音频播放，扫码登录不会把试听自动升级为会员完整播放。
+
+汽水内置的纯 HTTP 扫码仍会收到错误 7。1.1.2 的轮询和提示改进没有解决服务端拒绝校验。独立验证工具直接调用官方客户端登录模块和浏览器安全 SDK，已完成真人扫码、加密导入与插件读取；该浏览器流程尚未接入播放器内置扫码。脱敏状态可用 `cargo xtask qishui-login-diagnostics <应用数据目录>` 查看，内容不包含 Cookie 值或二维码令牌；`qishui-account-status` 可只读核对已安装插件能否读取加密账号。
+
+汽水 1.2.0 会为默认名称“汽水音乐账号”补充 /luna/pc/me 返回的真实资料，并加密缓存。新增“我的歌单”，从 /luna/pc/user/playlist 读取当前账号歌单，账号歌单详情从 /luna/pc/playlist/detail 分页读取，不再依赖公开分享页的歌单曲目。未登录时公开歌单继续使用分享页，播放仍使用分享页开放的音频。真实昵称、3 个个人歌单及歌单 50+7 首分页已通过接口验证，用户也确认重启后的昵称、歌单和曲目正常，详见 [验收记录](validation.md)。
+
+汽水 1.3.0 把 `type=1` 的喜欢歌单放入“音乐空间 → 喜欢的歌曲”，其他歌单继续在“我的歌单”显示。曲目红心读取当前账号返回的明确状态，缺少状态时读取喜欢列表；缓存按会话隔离并在操作后刷新。`like({id,on})` 使用官方 collection/media 添加或删除接口，随后回读喜欢列表，确认目标状态后才向界面报告成功，不重试写入。已实测读取 57 首收藏的全部红心，并对一首原先未收藏的公开歌曲完成添加、取消与原收藏顺序恢复。连续推荐与模式接口另有[探测记录](qishui-recommendation.md)，尚未接入播放交互。
+
 ## 权限与资源
 
-插件可用 `fetch(url, { redirect: "manual" })` 读取 GET 分享短链的跳转目标。宿主只向插件返回状态和经过网络域名白名单校验的 `Location`，不跟随跳转。默认的 `fetch` 仍会拒绝重定向。汽水音乐从链接中读取歌曲或歌单 ID，再向官方分享页请求公开数据。该插件接受页面开放的音频及对应试听歌词，未声明下载能力。
+插件可用 `fetch(url, { redirect: "manual" })` 读取 GET 分享短链或 POST OAuth 响应的跳转目标。宿主返回状态、经过网络域名白名单校验的 `Location` 和该响应下发的 Set-Cookie，不跟随跳转，也不向目标转发请求或 Cookie。默认的 `fetch` 仍会拒绝重定向。汽水音乐从链接中读取歌曲或歌单 ID，再向官方分享页请求公开数据。该插件接受页面开放的音频及对应试听歌词，未声明下载能力。
 
 API 请求必须为清单允许的 HTTPS 域名；支持精确域名和 `*.example.com` 子域名规则，默认拒绝重定向，并拒绝含用户信息或非 443 端口的 URL。封面不携带账号 Cookie。可选 `permissions.media` 限定媒体域名；网易云包已声明白名单。普通 YPM 包没有媒体声明时，仅接受域名形式的 HTTPS 地址，拒绝 IP 字面量、localhost 和 `.local`。
 
@@ -88,7 +98,7 @@ API 请求必须为清单允许的 HTTPS 域名；支持精确域名和 `*.examp
 
 在「设置与插件 → 在线插件」可以读取 HTTPS JSON 索引，或直接输入单个插件 ZIP 地址。官方目录使用 [GitHub Release 的稳定下载地址](https://github.com/zacharyzj/music-app/releases/latest/download/plugins.json)。从索引安装时，程序校验 ZIP 的 SHA-256，以及包内清单的 ID、版本、API 和媒体域名。导入成功后，与本地 ZIP 使用同一套启停和更新流程。
 
-`cargo xtask plugin` 在 `dist/` 生成五个独立插件包和 `plugins.json`。索引根对象含 `schema: 1` 和 `plugins` 数组。每条记录含 `id`、`name`、`version`、`description`、`url`、`sha256`、`network` 和 `media`。发布包使用带版本的绝对地址。自托管索引也可使用相对于索引的地址。
+`cargo xtask plugin` 在 `dist/` 生成七个独立插件包和 `plugins.json`。索引根对象含 `schema: 1` 和 `plugins` 数组。每条记录含 `id`、`name`、`version`、`description`、`url`、`sha256`、`network` 和 `media`。发布包使用带版本的绝对地址。自托管索引也可使用相对于索引的地址。
 
 维护者推送 `plugins-v*` 标签会触发 `.github/workflows/publish-plugins.yml`，自动构建包并在同名 GitHub Release 上传索引与插件。播放器使用公开 HTTPS 下载地址，无需登录 GitHub。
 

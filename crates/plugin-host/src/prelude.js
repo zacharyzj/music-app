@@ -29,8 +29,8 @@ globalThis.Headers = class {
 globalThis.fetch = async (url, options={}) => {
   if(options.signal?.aborted) throw new Error('请求已取消');
   const timeout=options.signal?.deadline ? Math.max(1,options.signal.deadline-Date.now()):20000;
-  const r=callHost('fetch',{url:String(url),method:options.method||'GET',headers:options.headers||{},body:options.body??null,redirect:options.redirect,timeout});
-  return {ok:r.status>=200&&r.status<300,status:r.status,headers:new Headers(r.headers,r.cookies),text:async()=>r.body,json:async()=>JSON.parse(r.body)};
+  const r=callHost('fetch',{url:String(url),method:options.method||'GET',headers:options.headers||{},body:options.body??null,redirect:options.redirect,responseType:options.responseType,timeout});
+  return {ok:r.status>=200&&r.status<300,status:r.status,headers:new Headers(r.headers,r.cookies),text:async()=>r.body,json:async()=>JSON.parse(r.body),base64:async()=>{if(options.responseType!=='base64')throw new Error('请使用 responseType: base64 获取图片');return r.body}};
 };
 const timers=new Map();let timerId=0;
 globalThis.setTimeout=(fn,ms=0,...args)=>{if(timers.size>=1024)throw new Error('定时器过多');const id=++timerId;timers.set(id,{at:Date.now()+Math.max(0,Math.min(Number(ms)||0,600000)),fn:()=>fn(...args)});return id};
