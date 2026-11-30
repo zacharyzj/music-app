@@ -108,6 +108,7 @@ impl UiState {
         self.login_started = None;
         self.login_key.clear();
         self.login_inflight = false;
+        crate::login::clear(ui);
         ui.set_show_login(false);
 
         let index = self.sources.iter().position(|id| id == source).unwrap_or(0);

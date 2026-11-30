@@ -30,7 +30,7 @@ THE SOFTWARE.
 
 ## Native player and dependencies
 
-The Android UI embeds the Noto Sans SC variable font from Noto Sans CJK 2.004
+The Android UI includes Music Player UI, a subset of the Noto Sans SC variable font from Noto Sans CJK 2.004
 (© 2014–2021 Adobe, reserved font name “Source”). The font is distributed under the SIL Open Font License 1.1.
 [Original font](https://github.com/notofonts/noto-cjk/blob/Sans2.004/Sans/Variable/OTF/Subset/NotoSansSC-VF.otf)
 and [license bundled in the APK](android/licenses/NotoSansSC-OFL.txt).

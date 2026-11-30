@@ -29,7 +29,7 @@ slint = {version="=1.19.1",default-features=false,features=["std","backend-winit
 rfd = "0.15"
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
-slint = {version="=1.19.1",default-features=false,features=["std","backend-android-activity-06","renderer-software","compat-1-2"]}
+slint = {version="=1.19.1",default-features=false,features=["std","backend-android-activity-06","renderer-software","unstable-fontique-012","compat-1-2"]}
 [target.'cfg(windows)'.dependencies]
 windows-sys = {version="0.61",features=["Win32_Foundation","Win32_Graphics_Gdi","Win32_UI_HiDpi","Win32_UI_Shell","Win32_UI_WindowsAndMessaging"]}
 [dev-dependencies]
@@ -37,4 +37,5 @@ keyring = "3"
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = {version="0.61",features=["Win32_Foundation","Win32_Graphics_Dwm","Win32_UI_WindowsAndMessaging"]}
 [build-dependencies]
+cc = "1"
 slint-build = "=1.19.1"

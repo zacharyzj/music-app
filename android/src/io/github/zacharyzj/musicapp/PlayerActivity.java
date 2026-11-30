@@ -1,6 +1,7 @@
 package io.github.zacharyzj.musicapp;
 
 import android.app.NativeActivity;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Intent;
 import android.database.Cursor;
@@ -36,6 +37,23 @@ public final class PlayerActivity extends NativeActivity {
     @Override protected void onCreate(Bundle state) {
         setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);
         super.onCreate(state);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        event("resume", "");
+    }
+
+    public boolean openLoginApp(String packageName, String url) {
+        Intent intent = url.isEmpty()
+                ? new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                : new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE);
+        try {
+            startActivity(intent.setPackage(packageName));
+            return true;
+        } catch (ActivityNotFoundException | SecurityException e) {
+            return false;
+        }
     }
 
     public void pickFiles(boolean plugin) {

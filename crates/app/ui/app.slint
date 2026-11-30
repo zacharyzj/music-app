@@ -91,6 +91,37 @@ component ActionButton inherits Rectangle {
     label:=Text {text:root.text;font-size:13px;font-weight:600;color:root.primary ? Theme.on-accent : Theme.ink;horizontal-alignment:center;vertical-alignment:center;}
     touch:=TouchArea {enabled:root.enabled;mouse-cursor:pointer;clicked=>{root.clicked();}}
 }
+component PluginCard inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    in property <string> permissions;
+    in property <bool> highlighted;
+    height: content.preferred-height;
+    border-radius: 10px;
+    background: root.highlighted ? Theme.accent.mix(Theme.elevated, 8%) : Theme.elevated;
+    border-width: 1px;
+    border-color: root.highlighted ? Theme.accent.transparentize(55%) : Theme.line;
+
+    content := VerticalLayout {
+        padding: 13px; spacing: 6px;
+        FlexboxLayout {
+            alignment: space-between; cross-axis-alignment: center; spacing: 8px;
+            Text {
+                text: root.title; color: root.highlighted ? Theme.accent : Theme.ink;
+                font-size: 14px; font-weight: 600; wrap: word-wrap; min-width: 0px;
+            }
+            HorizontalLayout { spacing: 8px; @children }
+        }
+        if root.description != "": Text {
+            text: root.description; color: Theme.ink; font-size: 12px;
+            wrap: word-wrap; min-width: 0px;
+        }
+        Text {
+            text: root.permissions; color: Theme.ink.mix(Theme.muted, 22%); font-size: 11px;
+            wrap: word-wrap; min-width: 0px;
+        }
+    }
+}
 component PageTab inherits Rectangle {
     in property <string> text;
     in property <bool> active;
@@ -168,7 +199,7 @@ export component AppWindow inherits Window {
     out property <length> minimum-window-height:root.mobile-platform ? 240px : 480px;
     preferred-width:1240px;preferred-height:820px;
     min-width:root.minimum-window-width;min-height:root.minimum-window-height;
-    background:Theme.bg;default-font-family: root.mobile-platform ? "Noto Sans SC" : "Microsoft YaHei UI";default-font-size:13px;
+    background:Theme.bg;default-font-family: root.mobile-platform ? "sans-serif" : "Microsoft YaHei UI";default-font-size:13px;
     out property <bool> compact:root.width<980px;
     private property <length> sidebar-width:root.phone ? keyboard.width : root.compact ? 176px : 206px;
     private property <length> player-height:root.phone ? 88px : root.compact ? 96px : 110px;
@@ -330,6 +361,10 @@ export component AppWindow inherits Window {
     private property <PlayerKey> shuffle-shortcut: { modifier: ctrl, key: "s" };
     in property <string> time-label:"00:00 / 00:00";
     in property <image> qr;
+    in property <string> login-code;
+    in property <string> login-app-name;
+    in property <string> login-app-hint;
+    in property <bool> login-use-scanner;
     in property <string> login-message;
     in-out property <bool> show-login;
     in-out property <bool> show-queue;
@@ -490,7 +525,8 @@ export component AppWindow inherits Window {
                         if !root.cards&&root.rows.length>0&&!root.show-settings&&!root.show-lyrics: ActionButton {text:"播放全部";primary:true;clicked=>{root.action("play-all");}}
                     }
                     if !root.video-page && (!root.home-page||root.busy||root.show-settings||root.has-error): Text {text:root.busy?"正在为你加载音乐…":root.has-error?root.status:root.show-settings?"选择你喜欢的方式，打造自己的音乐空间":root.status;color:root.has-error?#e6a3ae:Theme.muted;overflow:elide;min-width:0px;font-size:12px;height:18px;}
-                    if root.show-settings: ScrollView {VerticalLayout {spacing:18px;
+                    if root.show-settings: settings-scroll := ScrollView {content-width:self.visible-width;
+                      VerticalLayout {width:settings-scroll.visible-width;spacing:18px;
                         Rectangle {height:98px;border-radius:16px;background:Theme.panel;
                             VerticalLayout {padding-left:20px;padding-right:20px;alignment:center;spacing:8px;
                                 HorizontalLayout {spacing:8px;
@@ -536,25 +572,20 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                        Rectangle {height:125px + root.plugin-rows.length*110px;border-radius:16px;background:Theme.panel;VerticalLayout {padding:20px;spacing:14px;
-                            HorizontalLayout {Text {text:"音乐源插件";color:Theme.ink;font-size:17px;font-weight:600;horizontal-stretch:1;}ActionButton {text:"导入本地 ZIP";clicked=>{root.action("import");}}ActionButton {text:"在线插件";primary:true;clicked=>{root.show-catalog=true;if root.catalog-rows.length==0 {root.catalog-action(-1);}}}}
-                            Text {text:"安装兼容的音乐源，即可在左侧切换。账号数据在本机加密保存。";color:Theme.muted;font-size:12px;wrap:word-wrap;}
-                            for plugin[i] in root.plugin-rows: Rectangle {
-                                height:95px;border-radius:10px;
-                                background:plugin.enabled ? Theme.accent.mix(Theme.elevated, 8%) : Theme.elevated;
-                                border-width:1px;border-color:plugin.enabled ? Theme.accent.transparentize(55%) : Theme.line;
-                                HorizontalLayout {padding:13px;spacing:10px;
-                                    VerticalLayout {alignment:center;spacing:3px;horizontal-stretch:1;min-width:0px;
-                                        Text {text:plugin.name;color:plugin.enabled ? Theme.accent : Theme.ink;font-size:14px;font-weight:600;overflow:elide;min-width:0px;}
-                                        Text {text:plugin.permissions;color:Theme.ink.mix(Theme.muted, 22%);font-size:11px;wrap:word-wrap;overflow:elide;min-width:0px;}
-                                    }
-                                    VerticalLayout {alignment:center;horizontal-stretch:0;
-                                        HorizontalLayout {spacing:10px;
-                                            ActionButton {text:plugin.enabled ? "已启用" : "启用";primary:plugin.enabled;clicked=>{root.plugin-action(i,"toggle");}}
-                                            ActionButton {text:"卸载";clicked=>{root.plugin-action(i,"remove");}}
-                                        }
-                                    }
+                        Rectangle {height:plugin-section.preferred-height;border-radius:16px;background:Theme.panel;
+                          plugin-section := VerticalLayout {padding:root.phone ? 14px : 20px;spacing:14px;
+                            FlexboxLayout {alignment:space-between;cross-axis-alignment:center;spacing:8px;
+                                Text {text:"音乐源插件";color:Theme.ink;font-size:17px;font-weight:600;}
+                                HorizontalLayout {spacing:8px;
+                                    ActionButton {text:"导入本地 ZIP";clicked=>{root.action("import");}}
+                                    ActionButton {text:"在线插件";primary:true;clicked=>{root.show-catalog=true;if root.catalog-rows.length==0 {root.catalog-action(-1);}}}
                                 }
+                            }
+                            Text {text:"安装兼容的音乐源，即可在左侧切换。账号数据在本机加密保存。";color:Theme.muted;font-size:12px;wrap:word-wrap;}
+                            for plugin[i] in root.plugin-rows: PluginCard {
+                                title:plugin.name;permissions:plugin.permissions;highlighted:plugin.enabled;
+                                ActionButton {text:plugin.enabled ? "已启用" : "启用";primary:plugin.enabled;clicked=>{root.plugin-action(i,"toggle");}}
+                                ActionButton {text:"卸载";clicked=>{root.plugin-action(i,"remove");}}
                             }
                         }}
                         Rectangle {height:220px;border-radius:16px;background:Theme.panel;VerticalLayout {padding:20px;spacing:14px;
@@ -907,23 +938,17 @@ export component AppWindow inherits Window {
     }
     if root.show-catalog: Rectangle {
         background:#88000000;TouchArea {}
-        Rectangle {width:min(root.width - 48px, 650px);height:min(root.height - 48px, 610px);
-            x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;background:Theme.panel;border-radius:18px;
-            VerticalLayout {padding:20px;spacing:12px;
+        Rectangle {width:min(keyboard.width - (root.phone ? 24px : 48px), 650px);height:min(keyboard.height - (root.phone ? 24px : 48px), 610px);
+            x:keyboard.x + (keyboard.width - self.width)/2;y:keyboard.y + (keyboard.height - self.height)/2;background:Theme.panel;border-radius:18px;
+            VerticalLayout {padding:root.phone ? 14px : 20px;spacing:12px;
                 HorizontalLayout {Text {text:"在线插件";color:Theme.ink;font-size:20px;font-weight:600;horizontal-stretch:1;}IconButton {icon:@image-url("icons/close.svg");clicked=>{root.show-catalog=false;}}}
                 Text {text:"插件索引或插件 ZIP 的 HTTPS 地址";color:Theme.muted;font-size:12px;}
-                HorizontalLayout {spacing:8px;LineEdit {text<=>root.catalog-url;enabled:!root.catalog-busy;horizontal-stretch:1;accepted=>{root.catalog-action(-1);}}ActionButton {text:"读取 / 导入";enabled:!root.catalog-busy;clicked=>{root.catalog-action(-1);}}}
+                HorizontalLayout {spacing:8px;LineEdit {text<=>root.catalog-url;enabled:!root.catalog-busy;min-width:0px;horizontal-stretch:1;accepted=>{root.catalog-action(-1);}}ActionButton {text:"读取 / 导入";enabled:!root.catalog-busy;clicked=>{root.catalog-action(-1);}}}
                 Text {text:root.catalog-status;color:Theme.muted;wrap:word-wrap;font-size:12px;}
-                ScrollView {VerticalLayout {spacing:8px;
-                    for entry[i] in root.catalog-rows: Rectangle {height:98px;background:Theme.elevated;border-radius:10px;
-                        HorizontalLayout {padding:12px;spacing:10px;
-                            VerticalLayout {horizontal-stretch:1;min-width:0px;alignment:center;spacing:3px;
-                                Text {text:entry.title;color:Theme.ink;font-weight:600;overflow:elide;min-width:0px;}
-                                Text {text:entry.description;color:Theme.ink;font-size:12px;overflow:elide;min-width:0px;}
-                                Text {text:entry.permissions;color:Theme.muted;font-size:10px;wrap:word-wrap;overflow:elide;min-width:0px;}
-                            }
-                            VerticalLayout {alignment:center;horizontal-stretch:0;ActionButton {text:entry.action-label;primary:entry.can-install;enabled:entry.can-install&&!root.catalog-busy;clicked=>{root.catalog-action(i);}}}
-                        }
+                catalog-list := ScrollView {content-width:self.visible-width;VerticalLayout {width:catalog-list.visible-width;spacing:8px;
+                    for entry[i] in root.catalog-rows: PluginCard {
+                        title:entry.title;description:entry.description;permissions:entry.permissions;
+                        ActionButton {text:entry.action-label;primary:entry.can-install;enabled:entry.can-install&&!root.catalog-busy;clicked=>{root.catalog-action(i);}}
                     }
                     Rectangle {vertical-stretch:1;}
                 }}
@@ -1014,11 +1039,33 @@ export component AppWindow inherits Window {
     }
     if root.show-login: Rectangle {background:#b0000000;
         TouchArea {}
-        Rectangle {width:360px;height:450px;x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;background:Theme.panel;border-radius:22px;
-            VerticalLayout {padding:28px;spacing:20px;
-                HorizontalLayout {Text {text:"连接你的音乐";color:Theme.ink;font-size:22px;font-weight:600;horizontal-stretch:1;}IconButton {icon:@image-url("icons/close.svg");clicked=>{root.action("cancel-login");}}}
-                Rectangle {width:260px;height:260px;background:white;border-radius:12px;Image {source:root.qr;image-fit:contain;width:240px;height:240px;x:10px;y:10px;}}
-                Text {text:root.login-message;color:Theme.muted;font-size:13px;wrap:word-wrap;horizontal-alignment:center;}
+        login-dialog := Rectangle {
+            width:min(360px, keyboard.width - 24px);height:min(login-body.preferred-height, keyboard.height - 24px);
+            x:keyboard.x + (keyboard.width - self.width)/2; y:keyboard.y + (keyboard.height - self.height)/2;
+            background:Theme.panel;border-radius:20px;
+            ScrollView {content-width:self.visible-width;
+              login-body := VerticalLayout {padding:18px;spacing:12px;
+                HorizontalLayout {Text {text:"连接你的音乐";color:Theme.ink;font-size:20px;font-weight:600;horizontal-stretch:1;vertical-alignment:center;}IconButton {icon:@image-url("icons/close.svg");clicked=>{root.action("cancel-login");}}}
+                if root.mobile-platform && root.login-app-name != "": ActionButton {
+                    text:"打开" + root.login-app-name; primary:true; clicked=>{root.action("open-login-app");}
+                }
+                if root.login-app-hint != "": Text {text:root.login-app-hint;color:Theme.ink;font-size:13px;wrap:word-wrap;min-width:0px;}
+                if root.qr.width > 0: Rectangle {
+                    height:min(250px, login-dialog.width - 44px);
+                    Rectangle {
+                        width:parent.height;height:parent.height;x:(parent.width - self.width)/2;
+                        background:white;border-radius:10px;
+                        Image {
+                            source:root.qr;image-rendering:pixelated;
+                            // The QR bitmap contains one pixel per module, including its quiet zone.
+                            property <length> grid: max(1, root.qr.width) * 1phx;
+                            width:floor((parent.width - 8px) / self.grid) * self.grid;height:self.width;
+                            x:(parent.width - self.width)/2;y:self.x;
+                        }
+                    }
+                }
+                Text {text:root.login-message;color:Theme.muted;font-size:13px;wrap:word-wrap;min-width:0px;horizontal-alignment:center;}
+              }
             }
         }
     }

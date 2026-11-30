@@ -6,6 +6,7 @@ mod download;
 mod favorites;
 mod heartbeat;
 mod local_playlist;
+mod login;
 mod navigation;
 mod playlist_import;
 mod preferences;
@@ -99,7 +100,10 @@ struct UiState {
     translations: Vec<(u64, String)>,
     login_key: String,
     login_started: Option<Instant>,
-    last_poll: Instant,
+    login_attempt: u64,
+    #[cfg(target_os = "android")]
+    open_login_on_ready: bool,
+    last_poll: Option<Instant>,
     login_inflight: bool,
     suggest_query: String,
     playing: bool,
@@ -149,7 +153,10 @@ impl UiState {
             translations: vec![],
             login_key: String::new(),
             login_started: None,
-            last_poll: Instant::now(),
+            login_attempt: 0,
+            #[cfg(target_os = "android")]
+            open_login_on_ready: false,
+            last_poll: None,
             login_inflight: false,
             suggest_query: String::new(),
             playing: false,
@@ -863,6 +870,8 @@ pub fn run() -> Result<()> {
 }
 pub fn run_at(root: PathBuf) -> Result<()> {
     let ui = AppWindow::new()?;
+    #[cfg(target_os = "android")]
+    android::fonts::configure();
     ui.set_mobile_platform(cfg!(target_os = "android"));
     #[cfg(windows)]
     window_behavior::install(&ui);
@@ -1363,16 +1372,31 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                     s.stop_heartbeat(&ui);
                 }
                 s.login_started = Some(Instant::now());
+                s.login_attempt += 1;
+                s.last_poll = None;
                 s.login_key.clear();
                 s.login_inflight = true;
-                ui.set_qr(slint::Image::default());
+                #[cfg(target_os = "android")]
+                {
+                    s.open_login_on_ready = true;
+                }
+                login::clear(&ui);
                 ui.set_show_login(true);
                 ui.set_login_message("正在获取二维码…".into());
-                send(&job, &genr, &s.source, "loginStart", json!({}));
+                send(
+                    &job,
+                    &genr,
+                    &s.source,
+                    "loginStart",
+                    json!({"attempt":s.login_attempt}),
+                );
             }
+            #[cfg(target_os = "android")]
+            "open-login-app" => login::open_app(&ui, &s),
             "cancel-login" => {
                 s.login_started = None;
                 s.login_key.clear();
+                login::clear(&ui);
                 ui.set_show_login(false);
                 send(&job, &genr, &s.source, "loginCancel", json!({}));
             }
@@ -1383,6 +1407,7 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                 }
                 s.login_started = None;
                 s.login_key.clear();
+                login::clear(&ui);
                 send(&job, &genr, &s.source, "signOut", json!({}));
                 ui.set_account_name("登录".into());
             }
@@ -1635,6 +1660,7 @@ pub fn run_at(root: PathBuf) -> Result<()> {
             {
                 for (operation, value) in android_events.try_iter() {
                     match operation.as_str() {
+                        "resume" => st.borrow_mut().last_poll = None,
                         "music" => {
                             ui.set_busy(true);
                             send(&job, &genr, "local", "scan", json!({"path":value}));
@@ -1788,7 +1814,16 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                     }
                     continue;
                 }
-                if (["resolve", "lyrics"].contains(&reply.op.as_str())
+                let login_reply = matches!(reply.op.as_str(), "loginStart" | "loginPoll");
+                if login_reply {
+                    if s.login_started.is_none()
+                        || reply.source != s.source
+                        || reply.args["attempt"].as_u64() != Some(s.login_attempt)
+                    {
+                        continue;
+                    }
+                    s.login_inflight = false;
+                } else if (["resolve", "lyrics"].contains(&reply.op.as_str())
                     && reply.generation != s.play_generation)
                     || (!["resolve", "lyrics"].contains(&reply.op.as_str())
                         && reply.generation != genr.load(Ordering::Relaxed))
@@ -1878,9 +1913,6 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                 {
                     ui.set_busy(false);
                 }
-                if ["loginStart", "loginPoll"].contains(&reply.op.as_str()) {
-                    s.login_inflight = false;
-                }
                 match reply.value {
                     Err(e) if reply.op == "resolve" => {
                         s.track_failed(&ui, &job, &pc, reply.generation, &e);
@@ -1888,9 +1920,10 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                     Err(e) => {
                         ui.set_has_error(true);
                         ui.set_status(e.clone().into());
-                        if ["loginStart", "loginPoll"].contains(&reply.op.as_str()) {
+                        if login_reply {
                             s.login_started = None;
                             s.login_key.clear();
+                            login::clear(&ui);
                         }
                         if ui.get_show_login() {
                             ui.set_login_message(e.into());
@@ -2007,7 +2040,7 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                         "loginStart" => {
                             if s.login_started.is_some() {
                                 s.login_key = v["key"].as_str().unwrap_or("").into();
-                                set_login_qr(&ui, v["qr"].as_str().unwrap_or(""));
+                                s.show_login_code(&ui, v["qr"].as_str().unwrap_or(""));
                                 ui.set_login_message(
                                     v["message"]
                                         .as_str()
@@ -2018,15 +2051,24 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                         }
                         "loginPoll" => {
                             if s.login_started.is_some() {
-                                if let Some(qr) = v["qr"].as_str() {
-                                    set_login_qr(&ui, qr);
+                                if v["status"] == "waiting" || v["qr"].is_string() {
+                                    s.show_login_code(&ui, v["qr"].as_str().unwrap_or(""));
                                 }
                                 if let Some(message) = v["message"].as_str() {
                                     ui.set_login_message(message.into());
                                 }
                                 match v["status"].as_str() {
                                     Some("expired") => {
-                                        send(&job, &genr, &s.source, "loginStart", json!({}))
+                                        login::clear(&ui);
+                                        s.login_key.clear();
+                                        s.login_inflight = true;
+                                        send(
+                                            &job,
+                                            &genr,
+                                            &s.source,
+                                            "loginStart",
+                                            json!({"attempt":s.login_attempt}),
+                                        )
                                     }
                                     Some("scanned") => {
                                         ui.set_login_message("已扫码，请在手机确认".into())
@@ -2036,6 +2078,7 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                                         s.request_current_like(&ui, &job);
                                         s.login_started = None;
                                         s.login_key.clear();
+                                        login::clear(&ui);
                                         ui.set_show_login(false);
                                         send(&job, &genr, &s.source, "account", json!({}));
                                         if s.last.op == "liked" {
@@ -2367,22 +2410,24 @@ pub fn run_at(root: PathBuf) -> Result<()> {
             {
                 s.login_started = None;
                 s.login_key.clear();
+                login::clear(&ui);
                 ui.set_login_message("登录已超时，请关闭后重试".into());
                 send(&job, &genr, &s.source, "loginCancel", json!({}));
             }
             if s.login_started.is_some()
                 && !s.login_inflight
                 && !s.login_key.is_empty()
-                && s.last_poll.elapsed() > Duration::from_secs(2)
+                && s.last_poll
+                    .is_none_or(|last| last.elapsed() >= Duration::from_secs(2))
             {
                 s.login_inflight = true;
-                s.last_poll = Instant::now();
+                s.last_poll = Some(Instant::now());
                 send(
                     &job,
                     &genr,
                     &s.source,
                     "loginPoll",
-                    json!({"key":s.login_key}),
+                    json!({"key":s.login_key,"attempt":s.login_attempt}),
                 );
             }
             if settings.get() != last_written.get()
@@ -2732,26 +2777,4 @@ fn android_main(app: slint::android::AndroidApp) {
         }
     }
     android::ACTIVITY.take();
-}
-
-fn set_login_qr(ui: &AppWindow, text: &str) {
-    if text.is_empty() {
-        return;
-    }
-    if let Ok(qr) = qrcode::QrCode::new(text) {
-        let width = qr.width() + 8;
-        let mut buf = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(width as u32, width as u32);
-        for y in 0..width {
-            for x in 0..width {
-                let black = x >= 4
-                    && y >= 4
-                    && x < width - 4
-                    && y < width - 4
-                    && qr[(x - 4, y - 4)] == qrcode::Color::Dark;
-                let c = if black { 0 } else { 255 };
-                buf.make_mut_slice()[y * width + x] = slint::Rgb8Pixel::new(c, c, c);
-            }
-        }
-        ui.set_qr(slint::Image::from_rgb8(buf));
-    }
 }

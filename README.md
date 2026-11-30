@@ -2,13 +2,15 @@
 
 Slint + Rust + libmpv 音乐播放器，使用 QuickJS 执行独立 JavaScript 音乐源。默认只提供本地音乐。网易云、哔哩哔哩、24bit、Audius 和 Incompetech 音乐源均可单独安装。运行播放器无需安装 Flutter 或 Node.js，也无需自行部署 API 服务。
 
-当前版本为 **0.2.20**，应用内名称为 Music Player。版本和工具链分别由 [Cargo.toml](Cargo.toml) 与 [rust-toolchain.toml](rust-toolchain.toml) 管理。
+当前版本为 **0.2.21**，应用内名称为 Music Player。版本和工具链分别由 [Cargo.toml](Cargo.toml) 与 [rust-toolchain.toml](rust-toolchain.toml) 管理。
 
 ## Android 使用
 
-[下载 Music Player 0.2.20 安卓安装包（ARM64）](https://github.com/zacharyzj/music-app/releases/download/player-v0.2.20/MusicPlayer-android-arm64-v8a-0.2.20.apk)。支持 Android 8.0 及以上的 64 位 ARM 设备。下载后打开 APK，按系统提示允许此次安装。
+[下载 Music Player 0.2.21 安卓安装包（ARM64）](https://github.com/zacharyzj/music-app/releases/download/player-v0.2.21/MusicPlayer-android-arm64-v8a-0.2.21.apk)。支持 Android 8.0 及以上的 64 位 ARM 设备。下载后打开 APK，按系统提示允许此次安装。
 
 首次打开后，点顶部的 ＋ 选择手机上的音频文件，可以多选。歌曲会复制到应用自己的曲库，点歌名即可播放。打开右上角的设置，在「在线插件」里安装并启用网易云、哔哩哔哩等音乐源。手机的系统媒体控件支持暂停、继续和切歌。
+
+选择网易云音乐或哔哩哔哩后，点「登录」，播放器会尝试打开对应的官方 App。确认授权后回到播放器，即可查看登录结果。手机无法直接打开确认页时，可以截取登录二维码，在官方 App 的「扫一扫」中从相册识别，再返回播放器。
 
 ## Windows 使用
 
@@ -97,16 +99,16 @@ cargo run -p music-app --locked
 `get-mpv.ps1` 下载固定版本的 libmpv 并校验 SHA-256。生成 Windows 发布包：
 
 ```powershell
-./scripts/build-windows.ps1 -OutputName MusicPlayer-windows-x64-0.2.20
+./scripts/build-windows.ps1 -OutputName MusicPlayer-windows-x64-0.2.21
 ```
 
-发布包位于 `dist/MusicPlayer-windows-x64-0.2.20.zip`；可选插件为 `dist/netease.ypm.zip`、`dist/bilibili.ypm.zip`、`dist/24bit.ypm.zip`、`dist/audius.ypm.zip` 和 `dist/incompetech.ypm.zip`。打包脚本会重新构建插件和 release 主程序，`-Debug` 可生成调试包。
+发布包位于 `dist/MusicPlayer-windows-x64-0.2.21.zip`；可选插件为 `dist/netease.ypm.zip`、`dist/bilibili.ypm.zip`、`dist/24bit.ypm.zip`、`dist/audius.ypm.zip` 和 `dist/incompetech.ypm.zip`。打包脚本会重新构建插件和 release 主程序，`-Debug` 可生成调试包。
 
 Windows 打包可以在旧播放器或开发版运行期间进行。打包成功后，`dist/` 保留本次的播放器目录和 ZIP、插件包、`plugins.json` 及 `native/mpv-2.dll`。被占用的旧目录会完整保留，关闭旧播放器后，下次成功打包会自动清理。若同名目录仍在使用，新便携版会放在带 `-2`、`-3` 等后缀的目录，ZIP 文件名保持固定。调试包也遵循这个规则。构建或压缩失败时，上一次成功的产物仍可使用。
 
 主程序包不预装在线源。`cargo xtask plugin` 分别将五个音乐源打包为 `.ypm.zip`。安装器也接受兼容的 YesPlayMusic 插件 ZIP，支持根目录或一层外包装目录中的 `plugin.json`。本宿主实现了网易云使用的 API 子集，不承诺兼容所有 YesPlayMusic 扩展能力。
 
-发布其他平台的播放器时，附件沿用 `MusicPlayer-平台-架构-版本` 命名，例如 `MusicPlayer-macos-arm64-0.2.20.dmg`、`MusicPlayer-linux-x64-0.2.20.AppImage`、`MusicPlayer-android-arm64-v8a-0.2.20.apk`。macOS 和 Android 通用包的架构可写 `universal`。检查更新会优先选择当前架构的包，再选通用包。
+发布其他平台的播放器时，附件沿用 `MusicPlayer-平台-架构-版本` 命名，例如 `MusicPlayer-macos-arm64-0.2.21.dmg`、`MusicPlayer-linux-x64-0.2.21.AppImage`、`MusicPlayer-android-arm64-v8a-0.2.21.apk`。macOS 和 Android 通用包的架构可写 `universal`。检查更新会优先选择当前架构的包，再选通用包。
 
 libmpv 在运行时动态加载，无需开发头文件。macOS 使用 `libmpv.2.dylib`，Linux 使用 `libmpv.so.2`；可用 `MUSIC_API_MPV` 指定路径。
 
@@ -176,6 +178,8 @@ python scripts/build-android.py
 ```
 
 签名从环境变量 `MUSIC_ANDROID_KEYSTORE` 和 `MUSIC_ANDROID_STORE_PASSWORD` 读取。默认密钥别名为 `music-player`，可以通过 `MUSIC_ANDROID_KEY_ALIAS`、`MUSIC_ANDROID_KEY_PASSWORD` 指定其他别名或独立密码。请备份密钥与密码，后续覆盖升级须使用同一证书。脚本从 Cargo 版本生成 versionCode，校验 libmpv 下载哈希、APK 对齐和签名，正式包输出到 `dist/android/`。
+
+安卓优先使用系统字体显示歌名、歌词和界面文字。随包的备用字体覆盖界面文案。维护字库时先安装 Python 包 `fonttools`，用 `python scripts/subset-android-font.py --check` 检查新增文案是否缺字，去掉 `--check` 即可重新生成字库。
 
 界面提供明暗主题、封面卡片、歌曲列表、歌词和队列。Coverflow、媒体系统快捷键和插件市场尚未实现。
 

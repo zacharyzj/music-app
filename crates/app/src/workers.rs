@@ -57,9 +57,7 @@ impl Workers {
     fn obsolete(&self, job: &Job) -> bool {
         job.generation != self.generation.load(Ordering::Relaxed)
             && match job.request.op.as_str() {
-                "search" | "home" | "browse" | "album" | "artist" | "playlist" | "loginPoll" => {
-                    true
-                }
+                "search" | "home" | "browse" | "album" | "artist" | "playlist" => true,
                 "isLiked" => job.generation != super::favorites::TRACK_SCOPE,
                 _ => false,
             }

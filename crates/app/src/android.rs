@@ -1,3 +1,5 @@
+pub(super) mod fonts;
+
 use anyhow::{Context, Result};
 use jni::{
     JNIEnv, JavaVM,
@@ -92,6 +94,20 @@ pub(super) fn pick_files(plugin: bool) -> Result<()> {
             &[JValue::Bool(plugin.into())],
         )?;
         Ok(())
+    })
+}
+
+pub(super) fn open_login_app(package: &str, url: &str) -> Result<bool> {
+    with_activity(|env, activity| {
+        let package = env.new_string(package)?;
+        let url = env.new_string(url)?;
+        env.call_method(
+            activity,
+            "openLoginApp",
+            "(Ljava/lang/String;Ljava/lang/String;)Z",
+            &[JValue::Object(&package), JValue::Object(&url)],
+        )?
+        .z()
     })
 }
 

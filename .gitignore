@@ -1,6 +1,7 @@
 # Rust build output and backups
 target/
 **/*.rs.bk
+__pycache__/
 
 # Packaged applications, plugins, and downloaded native dependencies
 /dist/
