@@ -1,6 +1,7 @@
 use super::*;
 mod live;
 mod qishui;
+mod wechat;
 
 fn provider(id: &str) -> Package {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -242,11 +243,11 @@ fn qishui_rejects_foreign_callback_when_the_session_is_missing() -> Result<()> {
 #[ignore = "contacts the official login services; does not log in or save an account"]
 fn official_services_issue_qr_codes_and_report_waiting() -> Result<()> {
     let mut errors = Vec::new();
-    for id in ["qqmusic", "qishui"] {
+    for (id, method) in [("qqmusic", "qq"), ("qqmusic", "wechat"), ("qishui", "")] {
         let result = (|| -> Result<()> {
             let dir = tempfile::tempdir()?;
             let mut s = session(provider(id), dir.path());
-            let mut start = s.call(Request::new("loginStart", json!({})))?;
+            let mut start = s.call(Request::new("loginStart", json!({"method":method})))?;
             let key = start["key"].clone();
             for _ in 0..20 {
                 if start["qr"].as_str().is_some_and(|s| !s.is_empty()) {
@@ -262,7 +263,7 @@ fn official_services_issue_qr_codes_and_report_waiting() -> Result<()> {
             let state = s.call(Request::new("loginPoll", json!({"key":key})))?;
             assert_eq!(state["status"], "waiting", "{id}");
             assert!(s.host.borrow().storage.get("session").is_null());
-            println!("{id}: QR issued; unconfirmed session remains unsigned in");
+            println!("{id}/{method}: QR issued; unconfirmed session remains unsigned in");
             Ok(())
         })();
         if let Err(error) = result {

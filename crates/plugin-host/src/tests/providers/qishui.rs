@@ -11,6 +11,31 @@ const FAVORITES_ID: &str = "7203983736064622592";
 const FIRST_TRACK: &str = "7304719759323564095";
 const SECOND_TRACK: &str = "7304719759323564096";
 
+#[test]
+fn live_home_playlists_preserve_ids_covers_and_deduplicate_next_batches() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut s = session(provider("qishui"), dir.path());
+    let block = |id: &str| json!({"resources":[{"entity":{"playlist":{"id":id,"title":"实时推荐歌单","url_cover":{"urls":["https://p3-luna.douyinpic.com/cover.jpg"]}}}}]});
+    s.host.borrow_mut().fixture = Some(json!({
+        "https://api.qishui.com/luna/pc/discover/mix":{"responses":[
+            {"inner_block":[block(FIRST_TRACK),block(FIRST_TRACK)],"has_more":true,"_expectBody":{},"_expectCookie":""},
+            {"inner_block":[block(FIRST_TRACK),block(SECOND_TRACK)],"has_more":true,"_expectBody":{},"_expectCookie":""}
+        ]}
+    }));
+    let first = s.call(Request::new("home", json!({})))?;
+    assert_eq!(first["items"].as_array().unwrap().len(), 1);
+    assert_eq!(first["items"][0]["key"]["id"], FIRST_TRACK);
+    assert_eq!(
+        first["items"][0]["cover"],
+        "https://p3-luna.douyinpic.com/cover.jpg"
+    );
+    assert_eq!(first["links"][0]["args"]["page"], "recommended-songs");
+    let next = s.call(Request::new("home", json!({"offset":1})))?;
+    assert_eq!(next["items"].as_array().unwrap().len(), 1);
+    assert_eq!(next["items"][0]["key"]["id"], SECOND_TRACK);
+    Ok(())
+}
+
 fn favorites_detail(ids: &[&str]) -> Value {
     json!({"playlist":{"id":FAVORITES_ID,"title":"已改名的收藏","type":1},"has_more":false,
         "media_resources":ids.iter().map(|id|json!({"entity":{"track_wrapper":{"track":{

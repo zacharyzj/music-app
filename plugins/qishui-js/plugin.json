@@ -1,8 +1,8 @@
 {
   "id": "qishui",
   "name": "汽水音乐",
-  "version": "1.3.0",
-  "description": "显示真实昵称、喜欢的音乐与我的歌单，支持喜欢和取消喜欢。播放分享页开放的音频；内置扫码登录仍在调试。",
+  "version": "1.4.0",
+  "description": "发现实时推荐歌单和歌曲，显示真实昵称、喜欢的音乐与我的歌单，支持喜欢和取消喜欢。播放分享页开放音频；内置扫码仍在调试。",
   "main": "index.js",
   "playback": "stream",
   "capabilities": [],

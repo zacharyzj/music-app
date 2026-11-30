@@ -1,5 +1,5 @@
 use anyhow::{Result, ensure};
-use music_core::{Manifest, Navigation, Setting};
+use music_core::{LoginMethod, Manifest, Navigation, Setting};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -132,6 +132,21 @@ impl Package {
                 })
             })
             .collect();
+        let login_methods: Vec<LoginMethod> =
+            serde_json::from_value(raw.get("loginMethods").cloned().unwrap_or(json!([])))?;
+        let mut method_ids = std::collections::HashSet::new();
+        ensure!(
+            login_methods.len() <= 8
+                && login_methods.iter().all(|m| !m.id.is_empty()
+                    && m.id.len() <= 32
+                    && m.id
+                        .bytes()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+                    && !m.name.trim().is_empty()
+                    && m.name.chars().count() <= 16
+                    && method_ids.insert(m.id.clone())),
+            "插件登录方式无效"
+        );
         let manifest = Manifest {
             id: id.into(),
             name: raw["name"].as_str().unwrap_or(id).into(),
@@ -158,6 +173,7 @@ impl Package {
             media,
             navigation,
             settings,
+            login_methods,
         };
         Ok(Self {
             manifest,

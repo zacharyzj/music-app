@@ -1,5 +1,11 @@
 # JavaScript 插件协议 v2
 
+0.2.24 起，清单可选声明 `loginMethods: [{"id":"qq","name":"QQ"},{"id":"wechat","name":"微信"}]`。宿主在登录弹窗提供切换按钮，并将所选 ID 传给 `signIn({method})`；未声明时保持单一登录方式。切换会启动新登录尝试，旧尝试的界面回复不会覆盖新尝试。二维码支持有大小和尺寸上限的 PNG 或 JPEG data URL。
+
+QQ 音乐 1.1.0 使用独立的微信二维码及确认轮询，以微信授权码换取音乐账号凭据；加密保存登录类型，后续接口沿用 QQ 或微信对应的账号类型。真实服务已验证两种二维码签发及等待状态，微信真人确认尚未验收。确认后保存、过期换码、拒绝保留原账号及重启读取由离线回归覆盖。接口核对依据为 [QQMusicApi 登录实现](https://github.com/L-1124/QQMusicApi/blob/main/qqmusic_api/modules/login.py)。
+
+汽水音乐 1.4.0 的“为你推荐”读取 `/luna/pc/discover/mix` 的实时歌单与封面，可继续加载并去重；“推荐歌曲”入口读取 `/luna/pc/feed/song-tab`。游客和已登录账号均已真实读取并打开推荐歌单。私有账号接口仍要求有效会话，公开推荐接口可匿名读取，详见[接口核对](qishui-recommendation.md)。
+
 宿主为 `rquickjs 0.14.0`（QuickJS）。在线音乐源独立交付 `.ypm.zip`，不再编译 WASM。网易云源码来自 `.ref/ypm-plugin-netease`，保留 MIT 授权；其 ES 模块直接运行，宿主负责能力接口和应用数据转换。
 
 ## 包结构

@@ -15,9 +15,9 @@ function device() {
   return value;
 }
 
-export async function api(path, query = {}, body) {
+export async function api(path, query = {}, body, {allowGuest = false} = {}) {
   const saved = savedSession();
-  if (!saved) throw new Error("请先登录汽水音乐");
+  if (!saved && !allowGuest) throw new Error("请先登录汽水音乐");
   const identity = device();
   const params = {aid:386088, app_name:"luna_pc", region:"cn", geo_region:"cn", os_region:"cn",
     device_id:identity.id, iid:identity.install, version_name:"3.7.0", version_code:"30070000",
@@ -25,8 +25,8 @@ export async function api(path, query = {}, body) {
     device_platform:"windows", device_type:"Windows", os_version:"Windows 11", fp:identity.id, ...query};
   const headers = {
     "User-Agent":"LunaPC/3.7.0(452316191)", "x-luna-background-type":"foreground",
-    "x-luna-is-background-req":"0", "x-luna-is-local-user":"1",
-    Cookie:Object.entries(saved.cookies).map(([name,value])=>name + "=" + value).join("; "),
+    "x-luna-is-background-req":"0", "x-luna-is-local-user":saved ? "1" : "0",
+    ...(saved ? {Cookie:Object.entries(saved.cookies).map(([name,value])=>name + "=" + value).join("; ")} : {}),
   };
   const payload = body === undefined ? undefined : JSON.stringify(body);
   if (payload !== undefined) {

@@ -1,7 +1,7 @@
 use super::*;
 use slint::winit_030::WinitWindowAccessor;
 
-fn create(ui: &AppWindow) -> Result<PlayerTray> {
+fn create(ui: &AppWindow) -> Result<(PlayerTray, slint::Timer)> {
     let tray = PlayerTray::new()?;
     let window = ui.as_weak();
     tray.on_restore_window(move || {
@@ -16,8 +16,30 @@ fn create(ui: &AppWindow) -> Result<PlayerTray> {
     tray.on_quit_player(|| {
         let _ = slint::quit_event_loop();
     });
+    let weak = ui.as_weak();
+    tray.on_player_action(move |action| {
+        if let Some(ui) = weak.upgrade() {
+            ui.invoke_action(action);
+        }
+    });
+    let timer = slint::Timer::default();
+    let weak = ui.as_weak();
+    let wt = tray.as_weak();
+    timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(500),
+        move || {
+            if let (Some(ui), Some(tray)) = (weak.upgrade(), wt.upgrade()) {
+                tray.set_song(ui.get_now_title());
+                tray.set_artist(ui.get_now_artist());
+                tray.set_playing(ui.get_playing());
+                tray.set_favorite(ui.get_current_favorite());
+                tray.set_has_track(ui.get_current_favorite() != FavoriteState::NoTrack);
+            }
+        },
+    );
     tray.show()?;
-    Ok(tray)
+    Ok((tray, timer))
 }
 
 pub(super) fn install(ui: &AppWindow, db: &Library, root: PathBuf) {

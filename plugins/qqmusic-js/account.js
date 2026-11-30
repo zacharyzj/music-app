@@ -51,6 +51,10 @@ async function authorize(callback, state) {
   const code = decodeURIComponent(queryValue(location, "code"));
   if (!code) throw new Error("QQ 音乐未返回授权码");
   const data = await rpc("QQConnectLogin.LoginServer", "QQLogin", {code}, {saved:null, comm:{tmeLoginType:2}});
+  return credential(data, 2);
+}
+
+function credential(data, loginType) {
   if (data.code) throw new Error("QQ 音乐拒绝本次授权，请在官方客户端完成验证后重试");
   const id = String(data.str_musicid || data.musicid || "");
   const key = data.musickey;
@@ -59,12 +63,65 @@ async function authorize(callback, state) {
   }
   const user = {id, name:data.nick || data.nickName || data.nickname || "QQ 音乐用户 " + id};
   const expires = Number(data.keyExpiresIn);
-  return {user, cookies:{qqmusic_uin:id, qqmusic_key:key, uin:id, qm_keyst:key,
+  return {user, loginType, cookies:{qqmusic_uin:id, qqmusic_key:key, uin:id, qm_keyst:key,
     ...(data.encryptUin ? {euin:String(data.encryptUin)} : {})},
-    ...(expires > 0 ? {expiresAt:Date.now() + expires * 1000} : {})};
+    ...(Number.isFinite(expires) && expires > 0 ? {expiresAt:Date.now() + expires * 1000} : {})};
 }
 
-export async function signIn() {
+const WX_APP = "wx48db31d50e334801";
+
+async function wechat(check) {
+  while (true) {
+    check();
+    const state = host.crypto.randomKey();
+    const page = await request("https://open.weixin.qq.com/connect/qrconnect?" + new URLSearchParams({
+      appid:WX_APP, redirect_uri:SITE + "portal/wx_redirect.html?login_type=2&surl=" + SITE,
+      response_type:"code", scope:"snsapi_login", state,
+    }));
+    const html = await page.text();
+    const uuid = /\/connect\/qrcode\/([A-Za-z0-9_-]{8,128})/.exec(html)?.[1] ||
+      /\buuid=([A-Za-z0-9_-]{8,128})/.exec(html)?.[1];
+    if (!uuid) throw new Error("微信未返回有效的登录二维码，请稍后重试");
+    const imageResponse = await request("https://open.weixin.qq.com/connect/qrcode/" + uuid,
+      {responseType:"base64", headers:{Referer:"https://open.weixin.qq.com/"}});
+    const image = await imageResponse.base64();
+    const mime = image.startsWith("/9j/") ? "image/jpeg" : image.startsWith("iVBORw0KGgo") ? "image/png" : "";
+    if (!mime || image.length > 256 * 1024) throw new Error("微信登录二维码无效");
+    const qr = "data:" + mime + ";base64," + image;
+    check();
+    host.signInPrompt({qr, text:"请用微信扫码并确认登录；手机上可截屏后从扫一扫相册识别"});
+    while (true) {
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      check();
+      let poll;
+      try {
+        poll = await request("https://lp.open.weixin.qq.com/connect/l/qrconnect?" +
+          new URLSearchParams({uuid, _:Date.now()}), {signal:AbortSignal.timeout(10000), headers:{Referer:"https://open.weixin.qq.com/"}});
+      } catch (error) {
+        check();
+        if (/timed out|超时|deadline has elapsed/i.test(String(error?.message))) continue;
+        throw error;
+      }
+      check();
+      const text = await poll.text();
+      const status = /window\.wx_errcode\s*=\s*(\d+)/.exec(text)?.[1];
+      if (status === "402") break;
+      if (status === "408" || status === "404") {
+        host.signInPrompt({qr, text:status === "404" ? "已扫码，请在微信中确认登录" : "请用微信扫码并确认登录"});
+        continue;
+      }
+      if (status === "403") throw new Error("已取消微信授权，请重新扫码");
+      const code = /window\.wx_code\s*=\s*['"]([A-Za-z0-9_-]+)['"]/.exec(text)?.[1];
+      if (status !== "405" || !code) throw new Error("微信未确认本次登录，请重新扫码");
+      const data = await rpc("music.login.LoginServer", "Login", {code, strAppid:WX_APP}, {saved:null, comm:{tmeLoginType:1}});
+      check();
+      return credential(data, 1);
+    }
+  }
+}
+
+export async function signIn({method = "qq"} = {}) {
+  if (!["qq", "wechat"].includes(method)) throw new Error("不支持的 QQ 音乐登录方式");
   const current = ++attempt;
   const deadline = Date.now() + 8 * 60 * 1000;
   const check = () => {
@@ -72,6 +129,12 @@ export async function signIn() {
     if (Date.now() >= deadline) throw new Error("QQ 音乐登录已超时，请重新扫码");
   };
   try {
+    if (method === "wechat") {
+      const candidate = await wechat(check);
+      check();
+      host.storage.set("session", candidate);
+      return candidate.user;
+    }
     while (true) {
       check();
       const response = await request("https://ssl.ptlogin2.qq.com/ptqrshow?" + new URLSearchParams({

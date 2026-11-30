@@ -1,14 +1,15 @@
 {
   "id": "qqmusic",
   "name": "QQ 音乐",
-  "version": "1.0.0",
-  "description": "搜索歌曲、专辑、歌手和歌单，支持手机 QQ 扫码登录，读取我的歌单与喜欢的歌曲。播放权限由当前账号决定。",
+  "version": "1.1.0",
+  "description": "搜索歌曲、专辑、歌手和歌单，支持 QQ 或微信扫码登录，读取我的歌单与喜欢的歌曲。播放权限由当前账号决定。",
+  "loginMethods": [{"id":"qq","name":"QQ"},{"id":"wechat","name":"微信"}],
   "main": "index.js",
   "playback": "stream",
   "capabilities": ["readOnly"],
   "searchPageSize": 20,
   "permissions": {
-    "network": ["u.y.qq.com", "c.y.qq.com", "y.qq.com", "ssl.ptlogin2.qq.com", "ssl.ptlogin2.graph.qq.com", "graph.qq.com"],
+    "network": ["u.y.qq.com", "c.y.qq.com", "y.qq.com", "ssl.ptlogin2.qq.com", "ssl.ptlogin2.graph.qq.com", "graph.qq.com", "open.weixin.qq.com", "lp.open.weixin.qq.com"],
     "media": ["*.qqmusic.qq.com", "*.qqmusic.tc.qq.com", "*.gtimg.cn", "*.qpic.cn"]
   },
   "navigation": [{"builtin": "liked"}, {"builtin": "playlists"}]

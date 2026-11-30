@@ -14,6 +14,57 @@ fn source_qishui_with_saved_session() -> Result<(Runtime, Vec<u8>, tempfile::Tem
     Ok((Runtime::new(), bytes, scratch))
 }
 
+#[test]
+#[ignore = "reads current recommendation playlists and songs, as guest and using the explicitly selected saved account"]
+fn qishui_home_recommendations_are_live_and_openable() -> Result<()> {
+    for authenticated in [false, true] {
+        let (rt, bytes, scratch) = source_qishui_with_saved_session()?;
+        if !authenticated {
+            std::fs::remove_file(scratch.path().join("qishui.enc"))?;
+        }
+        let page = rt.call(&bytes, scratch.path(), Request::new("home", json!({})))?;
+        let items = page["items"]
+            .as_array()
+            .ok_or_else(|| anyhow!("No recommendation items"))?;
+        ensure!(!items.is_empty(), "No recommendation playlists");
+        ensure!(
+            items
+                .iter()
+                .all(|p| p["kind"] == "playlist" && p["key"]["id"].is_string()),
+            "Unexpected recommendation kind"
+        );
+        let songs = rt.call(
+            &bytes,
+            scratch.path(),
+            Request::new("browse", json!({"page":"recommended-songs"})),
+        )?;
+        let tracks = songs["items"]
+            .as_array()
+            .ok_or_else(|| anyhow!("No recommended tracks"))?;
+        ensure!(!tracks.is_empty(), "No recommended tracks");
+        let detail = rt.call(
+            &bytes,
+            scratch.path(),
+            Request::new("playlist", json!({"id":items[0]["key"]["id"]})),
+        )?;
+        ensure!(
+            !detail["items"].as_array().is_none_or(Vec::is_empty),
+            "Recommended playlist did not open"
+        );
+        println!(
+            "Qishui home: authenticated={authenticated}, playlists={}, covers={}, recommended_tracks={}, opened_tracks={}",
+            items.len(),
+            items
+                .iter()
+                .filter(|p| p["cover"].as_str().is_some_and(|s| !s.is_empty()))
+                .count(),
+            tracks.len(),
+            detail["items"].as_array().map_or(0, Vec::len)
+        );
+    }
+    Ok(())
+}
+
 fn read_live_favorites(rt: &Runtime, bytes: &[u8], root: &Path) -> Result<Vec<Value>> {
     let mut tracks = Vec::new();
     for page in 0..128 {

@@ -2,6 +2,7 @@ export {account, signIn, signOut} from "./account.js";
 export {playlists, isLiked, like} from "./library.js";
 import {detail, favoritePlaylist} from "./library.js";
 import {savedSession} from "./client.js";
+import {recommendedPlaylists, recommendedSongs} from "./recommend.js";
 
 const BASE = "https://music.douyin.com/qishui/share/";
 const FEATURED = [
@@ -113,8 +114,14 @@ function slice(tracks, offset) {
   return { tracks: tracks.slice(offset, offset + PAGE_SIZE), more: offset + PAGE_SIZE < tracks.length };
 }
 
-export function home() {
-  return { title: "汽水音乐 · 精选公开歌单", playlists: FEATURED };
+export async function home({offset = 0} = {}) {
+  return recommendedPlaylists(offset);
+}
+
+export async function browse({page, offset = 0} = {}) {
+  if (page !== "recommended-songs") throw new Error("不支持的汽水推荐页面");
+  const data = await recommendedSongs(offset);
+  return {...data, tracks:data.tracks.map(item).filter(Boolean)};
 }
 
 export async function liked({offset = 0} = {}) {

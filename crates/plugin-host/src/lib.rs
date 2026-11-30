@@ -483,8 +483,21 @@ impl Session {
                 return Ok(host.storage.get("quality"));
             }
             "loginStart" => {
+                let method = {
+                    let host = self.host.borrow();
+                    let methods = &host.package.manifest.login_methods;
+                    let method = request.args["method"]
+                        .as_str()
+                        .unwrap_or_else(|| methods.first().map_or("", |m| m.id.as_str()))
+                        .to_owned();
+                    ensure!(
+                        methods.is_empty() || methods.iter().any(|m| m.id == method),
+                        "不支持的登录方式"
+                    );
+                    method
+                };
                 self.host.borrow_mut().prompt = Value::Null;
-                self.login = Some(self.start("signIn", json!({}))?);
+                self.login = Some(self.start("signIn", json!({"method":method}))?);
                 self.pump()?;
                 let prompt = self.host.borrow().prompt.clone();
                 return Ok(

@@ -53,7 +53,7 @@ export async function rpc(module, method, param, {saved = session(), comm = {}, 
     ...(!bare ? {comm:{ct:24, cv:4747474, platform:"yqq.json", need_new_code:1, format:"json", inCharset:"utf-8", outCharset:"utf-8", notice:0,
       uin:saved?.user.id || "0", g_tk:hash33(cookies.qqmusic_key || "", 5381),
       g_tk_new_20200303:hash33(cookies.qqmusic_key || "", 5381),
-      ...(saved ? {authst:cookies.qqmusic_key, tmeLoginType:2} : {}), ...comm}} : {}),
+      ...(saved ? {authst:cookies.qqmusic_key, tmeLoginType:saved.loginType === 1 ? 1 : 2} : {}), ...comm}} : {}),
     [key]:{module, method, param},
   };
   const response = await request(API, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)}, cookies);

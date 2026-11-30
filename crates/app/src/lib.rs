@@ -7,6 +7,8 @@ mod favorites;
 mod heartbeat;
 mod local_playlist;
 mod login;
+#[cfg(windows)]
+mod mini_player;
 mod navigation;
 mod playlist_import;
 mod preferences;
@@ -101,6 +103,7 @@ struct UiState {
     login_key: String,
     login_started: Option<Instant>,
     login_attempt: u64,
+    login_method: String,
     #[cfg(target_os = "android")]
     open_login_on_ready: bool,
     last_poll: Option<Instant>,
@@ -154,6 +157,7 @@ impl UiState {
             login_key: String::new(),
             login_started: None,
             login_attempt: 0,
+            login_method: String::new(),
             #[cfg(target_os = "android")]
             open_login_on_ready: false,
             last_poll: None,
@@ -880,6 +884,8 @@ pub fn run_at(root: PathBuf) -> Result<()> {
     let location = navigation::Location::read(&library);
     #[cfg(not(target_os = "android"))]
     tray::install(&ui, &library, root.clone());
+    #[cfg(windows)]
+    mini_player::install(&ui, &library, root.clone())?;
     let initial = PlaybackSettings::read(&library);
     let preferences = Rc::new(Cell::new(initial));
     let saved_preferences = Rc::new(Cell::new(initial));
@@ -1367,29 +1373,12 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                     send(&job, &genr, "local", "install", json!({"path":p}));
                 }
             }
-            "login" => {
+            a if a == "login" || a.starts_with("login-method:") => {
                 if s.source == "netease" {
                     s.stop_heartbeat(&ui);
                 }
-                s.login_started = Some(Instant::now());
-                s.login_attempt += 1;
-                s.last_poll = None;
-                s.login_key.clear();
-                s.login_inflight = true;
-                #[cfg(target_os = "android")]
-                {
-                    s.open_login_on_ready = true;
-                }
-                login::clear(&ui);
-                ui.set_show_login(true);
-                ui.set_login_message("正在获取二维码…".into());
-                send(
-                    &job,
-                    &genr,
-                    &s.source,
-                    "loginStart",
-                    json!({"attempt":s.login_attempt}),
-                );
+                let method = a.strip_prefix("login-method:").and_then(|v| v.parse().ok());
+                s.begin_login(&ui, &job, &genr, method);
             }
             #[cfg(target_os = "android")]
             "open-login-app" => login::open_app(&ui, &s),
@@ -2067,7 +2056,7 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                                             &genr,
                                             &s.source,
                                             "loginStart",
-                                            json!({"attempt":s.login_attempt}),
+                                            json!({"attempt":s.login_attempt,"method":s.login_method}),
                                         )
                                     }
                                     Some("scanned") => {

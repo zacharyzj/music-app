@@ -91,6 +91,8 @@ pub struct Manifest {
     pub navigation: Vec<Navigation>,
     #[serde(default)]
     pub settings: Vec<Setting>,
+    #[serde(default)]
+    pub login_methods: Vec<LoginMethod>,
 }
 impl Manifest {
     pub fn supports_likes(&self) -> bool {
@@ -113,6 +115,11 @@ pub struct Setting {
     pub label: String,
     pub options: Vec<String>,
     pub default: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LoginMethod {
+    pub id: String,
+    pub name: String,
 }
 pub trait MusicSource {
     fn call(&mut self, request: Request) -> SourceResult;

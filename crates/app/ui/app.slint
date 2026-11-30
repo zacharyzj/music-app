@@ -179,14 +179,71 @@ component Glyph inherits Rectangle {
 export component PlayerTray inherits SystemTrayIcon {
     icon: @image-url("icons/app.svg");
     title: "Music Player";
-    tooltip: "Music Player";
+    in property <string> song;
+    in property <string> artist;
+    in property <bool> playing;
+    in property <bool> has-track;
+    in property <FavoriteState> favorite:no-track;
+    tooltip:root.has-track ? root.song + " · " + root.artist : "Music Player";
     callback restore-window();
     callback quit-player();
+    callback player-action(string);
     clicked => { root.restore-window(); }
     Menu {
         MenuItem { title: "显示播放器"; activated => { root.restore-window(); } }
+        MenuItem { title:root.has-track ? root.song : "还没有正在播放的歌曲";enabled:false; }
+        MenuItem { title:"上一首";enabled:root.has-track;activated=>{root.player-action("previous");} }
+        MenuItem { title:root.playing ? "暂停" : "播放";enabled:root.has-track;activated=>{root.player-action("pause");} }
+        MenuItem { title:"下一首";enabled:root.has-track;activated=>{root.player-action("next");} }
+        MenuItem { title:root.favorite == FavoriteState.liked ? "取消喜欢" : "喜欢";
+            enabled:root.favorite == FavoriteState.liked || root.favorite == FavoriteState.unliked || root.favorite == FavoriteState.retry;
+            activated=>{root.player-action("favorite-current");} }
         MenuSeparator {}
         MenuItem { title: "退出播放器"; activated => { root.quit-player(); } }
+    }
+}
+
+export component MiniPlayer inherits Window {
+    title:"Music Player · 迷你播放条";icon:@image-url("icons/app.svg");
+    preferred-width:620px;min-width:440px;preferred-height:72px;min-height:72px;max-height:72px;
+    no-frame:true;always-on-top:true;background:transparent;
+    default-font-family:"Microsoft YaHei UI";default-font-size:13px;
+    in-out property <bool> dark <=> Theme.dark;
+    in property <string> song;
+    in property <string> artist;
+    in property <string> lyric;
+    in property <image> cover;
+    in property <bool> playing;
+    in property <bool> has-track;
+    in property <FavoriteState> favorite:no-track;
+    callback action(string);
+    Rectangle {x:2px;y:2px;width:parent.width - 4px;height:parent.height - 4px;
+        background:Theme.panel;border-radius:14px;border-width:1px;border-color:Theme.line;
+        HorizontalLayout {padding-left:12px;padding-right:28px;padding-top:12px;padding-bottom:12px;spacing:10px;
+            Cover {source:root.cover;width:44px;height:44px;border-radius:8px;
+                TouchArea {mouse-cursor:pointer;clicked=>{root.action("restore");}}
+            }
+            WindowMoveArea {horizontal-stretch:1;min-width:0px;
+                VerticalLayout {spacing:4px;alignment:center;
+                    Text {text:root.has-track ? root.song + (root.artist != "" ? " · " + root.artist : "") : "Music Player";
+                        color:Theme.muted;font-size:12px;overflow:elide;min-width:0px;}
+                    Text {text:root.lyric != "" ? root.lyric : root.has-track ? root.song : "播放音乐，留住此刻";
+                        color:Theme.ink;font-size:14px;font-weight:600;overflow:elide;min-width:0px;}
+                }
+                TouchArea {double-clicked=>{root.action("restore");}}
+            }
+            ListIconButton {icon:@image-url("icons/previous.svg");description:"上一首";enabled:root.has-track;width:32px;height:44px;clicked=>{root.action("previous");}}
+            ListIconButton {icon:root.playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");description:root.playing ? "暂停" : "播放";
+                enabled:root.has-track;primary:true;width:44px;height:44px;clicked=>{root.action("pause");}}
+            ListIconButton {icon:@image-url("icons/next.svg");description:"下一首";enabled:root.has-track;width:32px;height:44px;clicked=>{root.action("next");}}
+            ListIconButton {active:root.favorite == FavoriteState.liked || root.favorite == FavoriteState.removing;
+                icon:self.active ? @image-url("icons/heart-filled.svg") : @image-url("icons/heart.svg");
+                enabled:root.favorite == FavoriteState.liked || root.favorite == FavoriteState.unliked || root.favorite == FavoriteState.retry;
+                description:root.favorite == FavoriteState.retry ? "重试查询喜欢状态" : self.active ? "取消喜欢" : "喜欢";
+                width:32px;height:44px;clicked=>{root.action("favorite-current");}}
+        }
+        ListIconButton {icon:@image-url("icons/close.svg");description:"隐藏迷你播放条";width:18px;height:18px;
+            x:parent.width - 22px;y:4px;clicked=>{root.action("close");}}
     }
 }
 
@@ -366,6 +423,11 @@ export component AppWindow inherits Window {
     in property <string> login-app-hint;
     in property <bool> login-use-scanner;
     in property <string> login-message;
+    in property <[string]> login-methods;
+    in property <int> login-method-index;
+    in property <bool> supports-mini-player;
+    in property <bool> mini-player-enabled;
+    callback toggle-mini-player(bool);
     in-out property <bool> show-login;
     in-out property <bool> show-queue;
     in-out property <bool> show-settings;
@@ -538,7 +600,7 @@ export component AppWindow inherits Window {
                                     color:Theme.muted;font-size:12px;wrap:word-wrap;min-width:0px;}
                             }
                         }
-                        Rectangle {height:(root.compact ? 208px : 160px) + (root.supports-tray ? 48px : 0px);border-radius:16px;background:Theme.panel;VerticalLayout {padding:20px;spacing:14px;
+                        Rectangle {height:(root.compact ? 208px : 160px) + (root.supports-tray ? 48px : 0px) + (root.supports-mini-player ? 44px : 0px);border-radius:16px;background:Theme.panel;VerticalLayout {padding:20px;spacing:14px;
                             Text {text:"音乐与外观";color:Theme.ink;font-size:17px;font-weight:600;}
                             HorizontalLayout {spacing:10px;ActionButton {text:root.mobile-platform ? "导入音乐" : "添加音乐目录";primary:true;clicked=>{root.action("add-folder");}}ActionButton {text:"重新扫描";clicked=>{root.action("scan");}}ActionButton {text:"取消扫描";clicked=>{root.action("cancel-scan");}}Rectangle{horizontal-stretch:1;}if !root.compact: CheckBox {text:"深色主题";checked<=>root.dark;}}
                             if root.compact: HorizontalLayout {Rectangle {horizontal-stretch:1;}CheckBox {text:"深色主题";checked<=>root.dark;}}
@@ -547,6 +609,10 @@ export component AppWindow inherits Window {
                                 Text {text:"关闭窗口时";color:Theme.muted;vertical-alignment:center;}
                                 ComboBox {width:160px;model:["退出播放器","隐藏到系统托盘"];current-index:root.close-to-tray ? 1 : 0;selected(value)=>{root.select-close-behavior(self.current-index == 1);}}
                                 Rectangle {horizontal-stretch:1;}
+                            }
+                            if root.supports-mini-player: HorizontalLayout {spacing:12px;
+                                CheckBox {text:"任务栏迷你播放条";checked:root.mini-player-enabled;toggled=>{root.toggle-mini-player(self.checked);}}
+                                Text {text:"显示歌词与播放控制，可拖动位置";color:Theme.muted;font-size:12px;vertical-alignment:center;horizontal-stretch:1;overflow:elide;}
                             }
                         }}
                         Rectangle {height:312px;border-radius:16px;background:Theme.panel;
@@ -1046,6 +1112,9 @@ export component AppWindow inherits Window {
             ScrollView {content-width:self.visible-width;
               login-body := VerticalLayout {padding:18px;spacing:12px;
                 HorizontalLayout {Text {text:"连接你的音乐";color:Theme.ink;font-size:20px;font-weight:600;horizontal-stretch:1;vertical-alignment:center;}IconButton {icon:@image-url("icons/close.svg");clicked=>{root.action("cancel-login");}}}
+                if root.login-methods.length > 1: HorizontalLayout {spacing:10px;alignment:center;
+                    for method[i] in root.login-methods: ActionButton {text:method + "登录";primary:root.login-method-index == i;clicked=>{root.action("login-method:" + i);}}
+                }
                 if root.mobile-platform && root.login-app-name != "": ActionButton {
                     text:"打开" + root.login-app-name; primary:true; clicked=>{root.action("open-login-app");}
                 }
