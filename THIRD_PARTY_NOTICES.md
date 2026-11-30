@@ -1,6 +1,6 @@
 # Reference and dependency notices
 
-The application is a new Rust/Slint implementation. YesPlayMusic 3.0 (reference commit de9997d, GPL-3.0) was consulted for behavior and interaction structure; no Flutter code, logos, fonts, or screenshots are bundled.
+The application is a new Rust/Slint implementation. YesPlayMusic 3.0 (reference commit de9997d, GPL-3.0) was consulted for behavior and interaction structure.
 
 The JavaScript NetEase plugin includes MIT-licensed source from ypm-plugin-netease, commit 1562291, and NeteaseCloudMusicApiEnhanced/api-enhanced, commit 23d9e9d. Their MIT notices are preserved below. No account permissions or copyright restrictions are bypassed; trial audio is rejected.
 
@@ -29,6 +29,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ## Native player and dependencies
+
+The Android UI embeds the Noto Sans SC variable font from Noto Sans CJK 2.004
+(© 2014–2021 Adobe, reserved font name “Source”). The font is distributed under the SIL Open Font License 1.1.
+[Original font](https://github.com/notofonts/noto-cjk/blob/Sans2.004/Sans/Variable/OTF/Subset/NotoSansSC-VF.otf)
+and [license bundled in the APK](android/licenses/NotoSansSC-OFL.txt).
 
 The Android APK includes the default ARM64 build of libmpv from media-kit
 libmpv-android-video-build v1.1.7. The optional x86_64 build uses the same

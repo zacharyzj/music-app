@@ -168,7 +168,7 @@ export component AppWindow inherits Window {
     out property <length> minimum-window-height:root.mobile-platform ? 240px : 480px;
     preferred-width:1240px;preferred-height:820px;
     min-width:root.minimum-window-width;min-height:root.minimum-window-height;
-    background:Theme.bg;default-font-family: root.mobile-platform ? "sans-serif" : "Microsoft YaHei UI";default-font-size:13px;
+    background:Theme.bg;default-font-family: root.mobile-platform ? "Noto Sans SC" : "Microsoft YaHei UI";default-font-size:13px;
     out property <bool> compact:root.width<980px;
     private property <length> sidebar-width:root.phone ? keyboard.width : root.compact ? 176px : 206px;
     private property <length> player-height:root.phone ? 88px : root.compact ? 96px : 110px;
