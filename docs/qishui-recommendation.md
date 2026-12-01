@@ -1,5 +1,9 @@
 # 汽水音乐连续推荐接口核对
 
+2026-12-01 补充：汽水插件 1.5.0 已接入「听歌模式」。常用入口由熟悉、新鲜与 `feed_mode_block` 的前六个场景组成；全部场景保留服务端顺序。探索卡片来自 `POST /luna/pc/discover`，请求体为 `{"first_request":true,"pc_new_discover_request":true}`，从 `resources[].type == "radio"` 读取标题、说明与官方封面。
+
+熟悉/新鲜使用 `feed_preference:{preference_mode:"familiar"|"fresh"}`，场景使用 `feed_preference:{scene_mode_id:整数}`，均不发送 `did_first_use_time`。电台使用 `POST /luna/pc/feed/radio/tracks`，`radio_id` 来自卡片的 `resource_id`，`flow_type` 来自卡片链接，后续页原样传递 `next_cursor`。账号/游客均已验证四类入口及第二批曲目。参照来源为[接口实测附录 A5](https://github.com/qile222/mygo-music-qishui/blob/main/docs/API.md#附录-a5pc-听歌模式--发现2026-11-10-实测匿名或-cookie-均可)，上线行为以本次官方接口实测为准。
+
 2026-11-30，在 Windows 使用当前已授权的汽水账号，只读验证了客户端推荐接口。未提交喜欢操作，未将推荐条目上报为已收听。
 
 ## 连续歌曲推荐

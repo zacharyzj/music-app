@@ -102,6 +102,7 @@ impl UiState {
         location: Option<Location>,
     ) {
         generation.fetch_add(1, Ordering::Relaxed);
+        self.account_generation = generation.load(Ordering::Relaxed);
         if self.login_started.is_some() {
             send(jobs, generation, &self.source, "loginCancel", json!({}));
         }
@@ -127,6 +128,8 @@ impl UiState {
             plugin.is_some_and(|m| m.settings.iter().any(|s| s.key == "quality")),
         );
         ui.set_account_name("登录".into());
+        self.account_avatar = None;
+        ui.set_account_avatar(slint::Image::default());
         self.nav = plugin.map_or_else(local_nav, |m| m.navigation.clone());
         show_nav(ui, self);
         ui.set_nav_index(0);
@@ -240,11 +243,15 @@ mod tests {
             ["playlist", "account", "settings"]
         );
         assert!(requests.iter().all(|r| r.0 == "netease" && r.3 == 1));
+        // A page request can advance while the account request is still loading.
+        generation.fetch_add(1, Ordering::Relaxed);
+        assert!(state.accepts_account("netease", requests[1].3));
         assert_eq!(requests[0].2, json!({"id":"3344"}));
         assert_eq!(json!(Location::capture(&ui, &state)), detail);
 
         let cross = serde_json::from_value(json!({"source":"local","page_source":"netease","page":{"op":"playlist","args":{"id":"3344"}}})).unwrap();
         state.open_source(&ui, &jobs, &generation, "local", Some(cross));
+        assert!(!state.accepts_account("netease", requests[1].3));
         assert_eq!(ui.get_source_index(), 0);
         assert_eq!(rx.try_recv()?.source, "netease");
 

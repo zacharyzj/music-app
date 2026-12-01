@@ -2,7 +2,7 @@ export {account, signIn, signOut} from "./account.js";
 export {playlists, isLiked, like} from "./library.js";
 import {detail, favoritePlaylist} from "./library.js";
 import {savedSession} from "./client.js";
-import {recommendedPlaylists, recommendedSongs} from "./recommend.js";
+import {recommendedPlaylists, recommendedSongs, listeningModes} from "./recommend.js";
 
 const BASE = "https://music.douyin.com/qishui/share/";
 const FEATURED = [
@@ -119,8 +119,8 @@ export async function home({offset = 0} = {}) {
 }
 
 export async function browse({page, offset = 0} = {}) {
-  if (page !== "recommended-songs") throw new Error("不支持的汽水推荐页面");
-  const data = await recommendedSongs(offset);
+  if (page === "listening-modes" || page === "listening-scenes") return listeningModes(page === "listening-scenes");
+  const data = await recommendedSongs(offset, page);
   return {...data, tracks:data.tracks.map(item).filter(Boolean)};
 }
 

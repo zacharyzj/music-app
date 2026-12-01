@@ -1,6 +1,6 @@
 //! Scale native cross-monitor drags without changing the window's aspect ratio.
 
-mod drag;
+pub(crate) mod drag;
 
 use slint::ComponentHandle;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
@@ -52,33 +52,91 @@ fn install_with_state(ui: &crate::AppWindow, drag: Rc<drag::DragState>) {
         }
     });
     let weak = ui.as_weak();
-    ui.window().on_winit_window_event(move |window, event| {
-        if let Some(ui) = weak.upgrade() {
-            drag.minimum.set((
-                ui.get_minimum_window_width().ceil() as i32,
-                ui.get_minimum_window_height().ceil() as i32,
-            ));
-            window.with_winit_window(|native| drag.attach(native));
-            if let Some(dpi) = drag.dpi.get() {
-                let scale_factor = dpi as f32 / 96.0;
-                if (window.scale_factor() - scale_factor).abs() > f32::EPSILON {
-                    // Update layout and input coordinates together, even when
-                    // two equal-resolution monitors only differ in scaling.
-                    let _ = window.dispatch_event_with_result(
-                        slint::platform::WindowEvent::ScaleFactorChanged { scale_factor },
-                    );
-                    window.with_winit_window(|native| {
-                        let size = native.inner_size();
-                        let _ = window.dispatch_event_with_result(
-                            slint::platform::WindowEvent::Resized {
-                                size: slint::PhysicalSize::new(size.width, size.height)
-                                    .to_logical(scale_factor),
-                            },
-                        );
-                    });
-                }
+    let sizing = drag.clone();
+    observe_drag(
+        ui.window(),
+        drag,
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                sizing.minimum.set((
+                    ui.get_minimum_window_width().ceil() as i32,
+                    ui.get_minimum_window_height().ceil() as i32,
+                ));
+                sync_native_window(&ui, &applied);
             }
-            sync_native_window(&ui, &applied);
+        },
+        || {},
+    );
+}
+
+pub(super) fn install_bar(mini: &crate::MiniPlayer) -> Rc<drag::DragState> {
+    let drag = Rc::new(drag::DragState::default());
+    drag.logical_size
+        .set(Some((crate::mini_player::FLOATING_WIDTH as i32, 48)));
+    let weak = mini.as_weak();
+    let painter = mini.as_weak();
+    observe_drag(
+        mini.window(),
+        drag.clone(),
+        move || {
+            if let Some(mini) = weak.upgrade()
+                && !mini.get_embedded()
+            {
+                crate::mini_player::round_floating(mini.window());
+            }
+        },
+        move || {
+            let weak = painter.clone();
+            // Let Slint finish its regular frame and clear its pending-redraw flag
+            // before presenting the taskbar surface or correcting the popup frame.
+            slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                if let Some(mini) = weak.upgrade()
+                    && mini.window().is_visible()
+                {
+                    if mini.get_embedded() {
+                        crate::mini_player::present_embedded(mini.window());
+                    } else {
+                        crate::mini_player::round_floating(mini.window());
+                    }
+                }
+            });
+        },
+    );
+    drag
+}
+
+fn observe_drag(
+    window: &slint::Window,
+    drag: Rc<drag::DragState>,
+    sync: impl Fn() + 'static,
+    after_redraw: impl Fn() + 'static,
+) {
+    sync();
+    window.on_winit_window_event(move |window, event| {
+        window.with_winit_window(|native| drag.attach(native));
+        if !drag.suspended.get()
+            && let Some(dpi) = drag.dpi.get()
+        {
+            let scale_factor = dpi as f32 / 96.0;
+            if (window.scale_factor() - scale_factor).abs() > f32::EPSILON {
+                // Update layout and input coordinates together, even when
+                // two equal-resolution monitors only differ in scaling.
+                let _ = window.dispatch_event_with_result(
+                    slint::platform::WindowEvent::ScaleFactorChanged { scale_factor },
+                );
+                window.with_winit_window(|native| {
+                    let size = native.inner_size();
+                    let _ =
+                        window.dispatch_event_with_result(slint::platform::WindowEvent::Resized {
+                            size: slint::PhysicalSize::new(size.width, size.height)
+                                .to_logical(scale_factor),
+                        });
+                });
+            }
+        }
+        sync();
+        if matches!(event, winit::event::WindowEvent::RedrawRequested) {
+            after_redraw();
         }
         if let winit::event::WindowEvent::Resized(size) = event {
             // winit can deliver the pre-correction resize AFTER the resize requested
@@ -97,6 +155,15 @@ fn install_with_state(ui: &crate::AppWindow, drag: Rc<drag::DragState>) {
         else {
             return EventResult::Propagate;
         };
+
+        if drag.suspended.get() {
+            window.with_winit_window(|native| {
+                let _ = inner_size_writer
+                    .clone()
+                    .request_inner_size(native.inner_size());
+            });
+            return EventResult::PreventDefault;
+        }
 
         if drag.dpi.get().is_none() {
             return EventResult::Propagate;

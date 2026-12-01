@@ -180,7 +180,14 @@ try {
     [IO.Compression.ZipFile]::CreateFromDirectory($package, "$package.zip")
     Copy-Item -LiteralPath (Join-Path $package 'music-app.exe') -Destination "$package.exe"
     $digest = (Get-FileHash -LiteralPath $mpv -Algorithm SHA256).Hash.ToLowerInvariant()
-    $stream = [IO.File]::Open("$package.exe", 'Open', 'ReadWrite', 'None')
+    # Newly copied executables can be held briefly by another process.
+    for ($attempt = 0; ; $attempt++) {
+        try { $stream = [IO.File]::Open("$package.exe", 'Open', 'ReadWrite', 'None'); break }
+        catch [IO.IOException] {
+            if ($attempt -ge 11) { throw }
+            Start-Sleep -Milliseconds 400
+        }
+    }
     try {
         $null = $stream.Seek(0, [IO.SeekOrigin]::End)
         $archive = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Create, $true)

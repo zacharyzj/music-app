@@ -52,7 +52,7 @@ globalThis.__dispatch=async(op,args,source)=>{
   const v=await p[op](a);
   if(['account','signIn','signOut','stream','download','cloudUpload','lyrics','suggest','like','saveAlbum','isLiked','menuAction','trackMenu'].includes(op))return v??null;
   let items=[],links=[],title=v?.title||({search:'搜索结果',liked:'喜欢的歌曲',playlists:'我的歌单',savedAlbums:'收藏专辑',recent:'最近播放'}[op]||'音乐');
-  const add=container=>{for(const [kind,key]of Object.entries(plural))for(const x of(container?.[key]||[]))items.push(item(x,kind,source));for(const x of(container?.links||[]))links.push({title:x.title||'',op:'browse',args:{page:x.page||''}})};
+  const add=container=>{for(const [kind,key]of Object.entries(plural))for(const x of(container?.[key]||[]))items.push(item(x,kind,source));for(const x of(container?.pages||[]))items.push({...item({...x,id:x.page},'browse',source),section:container.title||'',compact:container.compact===true});for(const x of(container?.links||[]))links.push({title:x.title||'',op:'browse',args:{page:x.page||''}})};
   let more=!!v?.more,offset=args.offset||0;
   if(Array.isArray(v)){
     const kind=op==='playlists'?'playlist':op==='savedAlbums'?'album':'track';

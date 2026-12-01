@@ -113,6 +113,38 @@ fn qishui_continuous_recommendation_probe() -> Result<()> {
         .timeout(Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
+    let profile: Value = client
+        .get("https://api.qishui.com/luna/pc/me")
+        .query(&[
+            ("aid", "386088"),
+            ("app_name", "luna_pc"),
+            ("device_id", did),
+            ("iid", iid),
+            ("version_name", "3.7.0"),
+            ("device_platform", "windows"),
+        ])
+        .header("User-Agent", "LunaPC/3.7.0(452316191)")
+        .header("Cookie", &cookie)
+        .send()
+        .map_err(reqwest::Error::without_url)?
+        .json()
+        .map_err(reqwest::Error::without_url)?;
+    for key in ["medium_avatar_url", "thumb_avatar_url"] {
+        let avatar = &profile["my_info"][key];
+        println!(
+            "avatar field={key}, fields={:?}, hosts={:?}, has_uri={}, template={}",
+            avatar.as_object().map(|v| v.keys().collect::<Vec<_>>()),
+            avatar["urls"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| url::Url::parse(v.as_str()?).ok())
+                .filter_map(|u| u.host_str().map(str::to_owned))
+                .collect::<Vec<_>>(),
+            avatar["uri"].as_str().is_some_and(|s| !s.is_empty()),
+            avatar["template_prefix"]
+        );
+    }
     let post = |path: &str, body: Value| -> Result<Value> {
         let mut url = url::Url::parse(&format!("https://api.qishui.com{path}"))?;
         url.query_pairs_mut().extend_pairs([
@@ -200,6 +232,108 @@ fn qishui_continuous_recommendation_probe() -> Result<()> {
         ensure!(
             data["status_code"].as_i64().unwrap_or(0) == 0 && new_tracks > 0,
             "Continuous recommendation batch did not provide new tracks"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "reads avatar and listening modes with an explicitly selected saved account; all storage writes use a copy"]
+fn qishui_avatar_and_listening_modes_are_live() -> Result<()> {
+    let (rt, bytes, scratch) = source_qishui_with_saved_session()?;
+    let user = rt.call(&bytes, scratch.path(), Request::new("account", json!({})))?;
+    let avatar = user["imageUrl"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("No account avatar"))?;
+    let response = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?
+        .get(avatar)
+        .send()
+        .map_err(reqwest::Error::without_url)?;
+    ensure!(
+        response.status().is_success(),
+        "Avatar HTTP {}",
+        response.status()
+    );
+    ensure!(
+        response
+            .headers()
+            .get("content-type")
+            .and_then(|h| h.to_str().ok())
+            .is_some_and(|s| s.starts_with("image/")),
+        "Avatar is not an image"
+    );
+    println!(
+        "Account avatar: downloadable image on {}",
+        url::Url::parse(avatar)?.host_str().unwrap_or_default()
+    );
+    for authenticated in [true, false] {
+        let (rt, bytes, scratch) = source_qishui_with_saved_session()?;
+        if !authenticated {
+            std::fs::remove_file(scratch.path().join("qishui.enc"))?;
+        }
+        let page = rt.call(
+            &bytes,
+            scratch.path(),
+            Request::new("browse", json!({"page":"listening-modes"})),
+        )?;
+        let items = page["items"]
+            .as_array()
+            .ok_or_else(|| anyhow!("No mode cards"))?;
+        let scene = items
+            .iter()
+            .find(|i| {
+                i["key"]["id"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("mode:scene:"))
+            })
+            .ok_or_else(|| anyhow!("No scene"))?;
+        let radio = items
+            .iter()
+            .find(|i| {
+                i["key"]["id"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("radio:"))
+            })
+            .ok_or_else(|| anyhow!("No radio"))?;
+        for selected in [
+            "mode:familiar",
+            "mode:fresh",
+            scene["key"]["id"].as_str().unwrap(),
+            radio["key"]["id"].as_str().unwrap(),
+        ] {
+            let mut seen = std::collections::HashSet::new();
+            for batch in 0..2 {
+                let songs = rt.call(
+                    &bytes,
+                    scratch.path(),
+                    Request::new("browse", json!({"page":selected,"offset":seen.len()})),
+                )?;
+                let tracks = songs["items"]
+                    .as_array()
+                    .ok_or_else(|| anyhow!("No tracks"))?;
+                ensure!(!tracks.is_empty(), "Mode did not provide tracks");
+                for track in tracks {
+                    ensure!(
+                        seen.insert(track["key"]["id"].as_str().unwrap_or_default().to_owned()),
+                        "Duplicate track on next page"
+                    );
+                }
+                println!(
+                    "Listening mode: authenticated={authenticated}, page={selected}, batch={batch}, tracks={}",
+                    tracks.len()
+                );
+                if songs["more"] != true {
+                    break;
+                }
+            }
+        }
+        println!(
+            "Listening page: authenticated={authenticated}, cards={}",
+            items.len()
         );
     }
     Ok(())

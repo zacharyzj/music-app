@@ -14,6 +14,39 @@ pub struct Storage {
     key: [u8; 32],
     data: Value,
 }
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    #[test]
+    fn brief_file_locks_are_retried_and_persistent_locks_preserve_the_old_session() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("session.enc");
+        let mut storage = Storage::with_key(path.clone(), [7; 32])?;
+        storage.set("session", json!("original"))?;
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)?;
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            drop(lock);
+        });
+        storage.set("session", json!("updated"))?;
+        release.join().unwrap();
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)?;
+        assert!(storage.set("session", json!("must not replace")).is_err());
+        assert_eq!(storage.get("session"), "updated");
+        drop(lock);
+        assert_eq!(Storage::with_key(path, [7; 32])?.get("session"), "updated");
+        Ok(())
+    }
+}
 #[cfg(target_os = "android")]
 static ANDROID_KEY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
 
@@ -99,7 +132,24 @@ impl Storage {
         let mut file = tempfile::NamedTempFile::new_in(self.path.parent().unwrap())?;
         file.write_all(&data)?;
         file.as_file().sync_all()?;
-        file.persist(&self.path)?;
+        // Windows can briefly deny atomic replacement while another process
+        // inspects the file. Keep the old session until replacement succeeds.
+        let mut retries = 0;
+        loop {
+            match file.persist(&self.path) {
+                Ok(_) => break,
+                Err(error)
+                    if cfg!(windows)
+                        && matches!(error.error.raw_os_error(), Some(5 | 32 | 33))
+                        && retries < 10 =>
+                {
+                    file = error.file;
+                    retries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
         self.data = updated;
         Ok(())
     }

@@ -1,8 +1,8 @@
 {
   "id": "qishui",
   "name": "汽水音乐",
-  "version": "1.4.0",
-  "description": "发现实时推荐歌单和歌曲，显示真实昵称、喜欢的音乐与我的歌单，支持喜欢和取消喜欢。播放分享页开放音频；内置扫码仍在调试。",
+  "version": "1.5.0",
+  "description": "听歌模式、探索电台与实时推荐，显示账号昵称头像、喜欢的音乐与我的歌单，支持喜欢和取消喜欢。播放分享页开放音频；内置扫码仍在调试。",
   "main": "index.js",
   "playback": "stream",
   "capabilities": [],
@@ -10,5 +10,5 @@
     "network": ["music.douyin.com", "qishui.douyin.com", "api.qishui.com", "bff-pc.qishui.com"],
     "media": ["*.douyinvod.com", "*.douyinpic.com"]
   },
-  "navigation": [{"builtin": "liked"}, {"builtin": "playlists"}, {"builtin": "home"}]
+  "navigation": [{"title": "听歌模式", "page": "listening-modes"}, {"builtin": "liked"}, {"builtin": "playlists"}, {"builtin": "home"}]
 }

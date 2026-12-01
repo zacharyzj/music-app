@@ -48,6 +48,8 @@ LICENSE
 
 搜索使用 YPM 的 `tracks/albums/artists/playlists`，宿主自动转换为应用中的 Item 和 ResourceKey，ID 保持字符串。源 ID 由应用覆盖，不能冒充其他源。`sections` 展平成列表；分段链接转换为页面按钮。云盘的下一页通过 `browse({page:"cloud:50"})` 等链接访问，不能把它当作 `offset/more` 累加页。
 
+0.2.25 增加 `pages:[{page,name,imageUrl,owner}]` 浏览卡片，点击后调用 `browse({page})`。放在 `sections:[{title,compact,pages}]` 中时保留分组标题，`compact:true` 显示为图标与名称的短按钮，默认显示封面卡片。`account()` 返回的 `imageUrl` 使用插件 `media` 白名单和本地图片缓存，来源切换或退出账号会清除头像。
+
 YPM 的 `signIn()` 可以持续等待扫码。宿主将它适配成应用的 `loginStart` / `loginPoll` / `loginCancel`：保留同一 JS Promise 和定时器，每两秒推进一次，转发二维码和状态，最多八分钟。取消会丢弃上下文，不执行挂起回调，保留原账号；重新登录会新建上下文。退出只重置该插件会话。
 
 QQ 音乐通过 QQ 的二维码、状态轮询、check_sig、OAuth 授权码和 QQLogin 接口换取音乐凭据，只有完整取得 musicid 与 musickey 才原子保存会话。二维码 PNG 由宿主转为 Base64，界面仅接受不超过 256 KiB 的编码和 1024×1024 以内的正方形 PNG。Windows 显示二维码；Android 提供打开手机 QQ 的入口，先截屏再从扫一扫相册识别。QQ 搜索接口使用模块同名请求块，不携带通用 comm，页长为 20，其他 RPC 使用 Web 通用参数。

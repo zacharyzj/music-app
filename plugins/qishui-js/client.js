@@ -1,3 +1,5 @@
+import {imageUrl} from "./images.js";
+
 const API = "https://api.qishui.com";
 
 export function savedSession() {
@@ -57,12 +59,14 @@ export async function profile() {
   if (!saved) throw new Error("请先登录汽水音乐");
   const cached = saved.user;
   if (/^\d+$/.test(cached?.id || "") && cached.name && cached.name !== "汽水音乐账号" &&
-      (!saved.profileUpdatedAt || Date.now() - saved.profileUpdatedAt < 10 * 60 * 1000)) return cached;
+      typeof cached.imageUrl === "string" && saved.profileUpdatedAt &&
+      Date.now() - saved.profileUpdatedAt < 10 * 60 * 1000) return cached;
   const info = (await api("/luna/pc/me")).my_info;
   if (!info || !/^\d+$/.test(String(info.id || "")) || !(info.nickname || info.public_name)) {
     throw new Error("汽水音乐未返回有效的账号资料");
   }
-  const user = {id:String(info.id), name:info.nickname || info.public_name};
+  const user = {id:String(info.id), name:info.nickname || info.public_name,
+    imageUrl:imageUrl(info.artist_brief?.url_avatar || info.medium_avatar_url || info.thumb_avatar_url, 100)};
   const current = savedSession();
   if (!current || current.cookies.sessionid !== saved.cookies.sessionid ||
       current.cookies.sessionid_ss !== saved.cookies.sessionid_ss) throw new Error("汽水账号已更换，请重试");

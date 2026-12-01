@@ -72,6 +72,8 @@ struct Reply {
 }
 struct UiState {
     source: String,
+    account_avatar: Option<ResourceKey>,
+    account_generation: u64,
     page_source: String,
     online: Option<search::Search>,
     downloads: download::Downloads,
@@ -124,9 +126,15 @@ fn has_capability(plugins: &[(Manifest, bool)], id: &str, cap: &str) -> bool {
 }
 
 impl UiState {
+    fn accepts_account(&self, source: &str, generation: u64) -> bool {
+        source == self.source && generation >= self.account_generation
+    }
+
     fn new(queue: Queue, downloads: download::Downloads, plugins: Vec<(Manifest, bool)>) -> Self {
         Self {
             source: "local".into(),
+            account_avatar: None,
+            account_generation: 0,
             page_source: "local".into(),
             online: None,
             downloads,
@@ -309,6 +317,23 @@ impl UiState {
     }
 
     fn update_rows(&self, ui: &AppWindow) {
+        let mut groups: Vec<CardGroup> = Vec::new();
+        for (index, item) in self.items.iter().enumerate() {
+            if let Some(group) = groups.last_mut()
+                && group.title.as_str() == item.section
+                && group.compact == item.compact
+            {
+                group.count += 1;
+            } else {
+                groups.push(CardGroup {
+                    title: item.section.clone().into(),
+                    start: index as i32,
+                    count: 1,
+                    compact: item.compact,
+                });
+            }
+        }
+        ui.set_card_groups(ModelRc::new(VecModel::from(groups)));
         let list: Vec<_> = self
             .items
             .iter()
@@ -616,7 +641,7 @@ fn prepare_items(
             item.cover.clear();
         } else {
             let _ = covers.try_send(covers::Cover {
-                key: item.key.clone(),
+                key: covers::CoverKey::Item(item.key.clone()),
                 url: item.cover.clone(),
                 domains: domains.to_vec(),
                 generation,
@@ -1390,6 +1415,7 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                 send(&job, &genr, &s.source, "loginCancel", json!({}));
             }
             "logout" => {
+                s.account_generation = genr.fetch_add(1, Ordering::Relaxed) + 1;
                 if s.source == "netease" {
                     s.stop_heartbeat(&ui);
                     ui.set_heartbeat_playlist_id("".into());
@@ -1399,6 +1425,8 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                 login::clear(&ui);
                 send(&job, &genr, &s.source, "signOut", json!({}));
                 ui.set_account_name("登录".into());
+                s.account_avatar = None;
+                ui.set_account_avatar(slint::Image::default());
             }
             _ => {}
         }
@@ -1812,6 +1840,11 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                         continue;
                     }
                     s.login_inflight = false;
+                } else if reply.op == "account" {
+                    // Changing pages must not cancel the current source's account.
+                    if !s.accepts_account(&reply.source, reply.generation) {
+                        continue;
+                    }
                 } else if (["resolve", "lyrics"].contains(&reply.op.as_str())
                     && reply.generation != s.play_generation)
                     || (!["resolve", "lyrics"].contains(&reply.op.as_str())
@@ -1999,6 +2032,19 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                         }
                         "account" => {
                             ui.set_account_name(v["name"].as_str().unwrap_or("登录").into());
+                            s.account_avatar = None;
+                            ui.set_account_avatar(slint::Image::default());
+                            if let Some(url) = v["imageUrl"].as_str()
+                                && let Some((manifest, _)) = s.plugins.iter().find(|(m, on)| *on && m.id == reply.source)
+                                && music_plugin_host::media_allowed(url, &manifest.media)
+                            {
+                                let key = ResourceKey { source: reply.source.clone(), id: url.to_owned() };
+                                let request = covers::Cover {
+                                    key: covers::CoverKey::Account(key.clone()), url: url.to_owned(),
+                                    domains: manifest.media.clone(), generation: reply.generation,
+                                };
+                                if cover_tx.try_send(request).is_ok() { s.account_avatar = Some(key); }
+                            }
                         }
                         "signOut" => {
                             if reply.source == "netease" {
@@ -2308,6 +2354,15 @@ pub fn run_at(root: PathBuf) -> Result<()> {
             }
             let mut queue_covers_changed = false;
             while let Ok((key, path, g)) = cover_rx.try_recv() {
+                let key = match key {
+                    covers::CoverKey::Item(key) => key,
+                    covers::CoverKey::Account(key) => {
+                        if s.account_avatar.as_ref() == Some(&key) && key.source == s.source {
+                            ui.set_account_avatar(image_path(&path));
+                        }
+                        continue;
+                    }
+                };
                 for item in &mut s.queue.items {
                     if item.key == key {
                         item.cover = path.clone();

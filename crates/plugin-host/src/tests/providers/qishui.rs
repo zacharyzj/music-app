@@ -2,7 +2,8 @@ use super::*;
 
 fn saved_account(s: &Session, name: &str) -> Result<()> {
     s.host.borrow_mut().storage.set("session", json!({
-        "user":{"id":if name == "汽水音乐账号" {"qishui"} else {"7512772704484722704"},"name":name},
+        "user":{"id":if name == "汽水音乐账号" {"qishui"} else {"7512772704484722704"},"name":name,"imageUrl":""},
+        "profileUpdatedAt":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis(),
         "cookies":{"sessionid":"account-session"}
     }))
 }
@@ -10,6 +11,134 @@ fn saved_account(s: &Session, name: &str) -> Result<()> {
 const FAVORITES_ID: &str = "7203983736064622592";
 const FIRST_TRACK: &str = "7304719759323564095";
 const SECOND_TRACK: &str = "7304719759323564096";
+
+#[test]
+fn cached_accounts_without_an_avatar_are_refreshed_and_templates_are_expanded() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut s = session(provider("qishui"), dir.path());
+    s.host.borrow_mut().storage.set(
+        "session",
+        json!({
+            "user":{"id":"7512772704484722704","name":"旧昵称"},
+            "cookies":{"sessionid":"account-session"}
+        }),
+    )?;
+    s.host.borrow_mut().fixture = Some(json!({"https://api.qishui.com/luna/pc/me":{"responses":[{
+        "my_info":{"id":"7512772704484722704","nickname":"新昵称","medium_avatar_url":{
+            "uri":"avatar/test", "urls":["https://p3-sign.douyinpic.com/"], "template_prefix":"tplv-test"
+        }}, "_expectCookie":"sessionid=account-session"
+    }]}}));
+    let user = s.call(Request::new("account", json!({})))?;
+    assert_eq!(user["name"], "新昵称");
+    assert_eq!(
+        user["imageUrl"],
+        "https://p3-sign.douyinpic.com/avatar/test~tplv-test-crop-center:100:100.png"
+    );
+    assert_eq!(s.call(Request::new("account", json!({})))?, user);
+    assert_eq!(
+        s.host.borrow().storage.get("session")["cookies"]["sessionid"],
+        "account-session"
+    );
+    Ok(())
+}
+
+fn mode_fixture() -> Value {
+    json!({"feed_mode_block":[{"feed_mode":[
+        {"text":"Chill 放松","entity":{"feed_scene_mode":{"scene_mode_id":3}},
+         "url_info":{"uri":"icon.png","urls":["https://p3-luna.douyinpic.com/img/"],"template_prefix":"tplv-mode"}},
+        {"text":"重复模式","entity":{"feed_scene_mode":{"scene_mode_id":3}}}
+    ]}]})
+}
+
+fn mode_tracks(ids: &[&str], body: Value) -> Value {
+    json!({"has_more":true,"_expectBody":body,
+        "items":ids.iter().map(|id|json!({"entity":{"track_wrapper":{"track":{
+            "id":id,"name":"模式歌曲","duration":180000
+        }}}})).collect::<Vec<_>>()})
+}
+
+#[test]
+fn listening_cards_preserve_sections_icons_and_browse_destinations() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut s = session(provider("qishui"), dir.path());
+    s.host.borrow_mut().fixture = Some(json!({
+        "https://api.qishui.com/luna/pc/feed/mode":mode_fixture(),
+        "https://api.qishui.com/luna/pc/discover":{"_expectBody":{"first_request":true,"pc_new_discover_request":true},
+            "blocks":[{"inner_block":[{"resources":[{"type":"radio","resource_id":FIRST_TRACK,"style":{
+                "title":"探索电台","desc":"官方推荐","link":"luna://play?flow_type=2", "cover_url_list":[{"urls":["https://p3-luna.douyinpic.com/radio.jpg"]}]
+            }}]}]}]}
+    }));
+    let page = s.call(Request::new("browse", json!({"page":"listening-modes"})))?;
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.len(), 4);
+    assert_eq!(items[0]["kind"], "browse");
+    assert_eq!(items[0]["key"]["id"], "mode:familiar");
+    assert_eq!(items[2]["key"]["id"], "mode:scene:3");
+    assert_eq!(
+        items[2]["cover"],
+        "https://p3-luna.douyinpic.com/img/icon.png~tplv-mode-crop-center:320:320.png"
+    );
+    assert_eq!(items[2]["section"], "常用模式");
+    assert_eq!(items[2]["compact"], true);
+    assert_eq!(items[3]["section"], "探索更多新模式");
+    assert_eq!(items[3]["compact"], false);
+    assert_eq!(items[3]["key"]["id"], format!("radio:2:{FIRST_TRACK}"));
+    assert_eq!(page["links"][0]["args"]["page"], "listening-scenes");
+    assert!(
+        s.host
+            .borrow()
+            .package
+            .manifest
+            .navigation
+            .iter()
+            .any(|n| n.args["page"] == "listening-modes")
+    );
+    Ok(())
+}
+
+#[test]
+fn switching_modes_resets_pending_tracks_and_radio_paging_keeps_the_server_cursor() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut s = session(provider("qishui"), dir.path());
+    let first = |preference: Value| json!({"played_media":[],"is_first_request":true,"is_did_first_request":false,"feed_counts":{"mix_session_count":1},"feed_preference":preference});
+    let mut radio_first = mode_tracks(
+        &[FIRST_TRACK],
+        json!({"radio_id":FAVORITES_ID,"count":6,"flow_type":2}),
+    );
+    radio_first["next_cursor"] = json!("next-page");
+    let mut radio_next = mode_tracks(
+        &[FIRST_TRACK, SECOND_TRACK],
+        json!({"radio_id":FAVORITES_ID,"count":6,"flow_type":2,"cursor":"next-page"}),
+    );
+    radio_next["has_more"] = json!(false);
+    s.host.borrow_mut().fixture = Some(json!({
+        "https://api.qishui.com/luna/pc/feed/mode":mode_fixture(),
+        "https://api.qishui.com/luna/pc/feed/song-tab":{"responses":[
+            mode_tracks(&[FIRST_TRACK], first(json!({"preference_mode":"familiar"}))),
+            mode_tracks(&[FIRST_TRACK,SECOND_TRACK],json!({"played_media":[{"type":"track","media_id":FIRST_TRACK,"duration":180,"played_mills":-1}],"is_first_request":false,"is_did_first_request":false,"feed_counts":{"mix_session_count":2},"feed_preference":{"preference_mode":"familiar"}})),
+            mode_tracks(&[FIRST_TRACK], first(json!({"preference_mode":"fresh"}))),
+            mode_tracks(&[FIRST_TRACK], first(json!({"scene_mode_id":3})))
+        ]},
+        "https://api.qishui.com/luna/pc/feed/radio/tracks":{"responses":[radio_first,radio_next]}
+    }));
+    for (page, offset, expected) in [
+        ("mode:familiar".to_owned(), 0, FIRST_TRACK),
+        ("mode:familiar".to_owned(), 1, SECOND_TRACK),
+        ("mode:fresh".to_owned(), 1, FIRST_TRACK),
+        ("mode:scene:3".to_owned(), 1, FIRST_TRACK),
+        (format!("radio:2:{FAVORITES_ID}"), 0, FIRST_TRACK),
+        (format!("radio:2:{FAVORITES_ID}"), 1, SECOND_TRACK),
+    ] {
+        let songs = s.call(Request::new("browse", json!({"page":page,"offset":offset})))?;
+        assert_eq!(songs["items"].as_array().unwrap().len(), 1);
+        assert_eq!(songs["items"][0]["key"]["id"], expected);
+    }
+    assert!(
+        s.call(Request::new("browse", json!({"page":"mode:scene:999"})))
+            .is_err()
+    );
+    Ok(())
+}
 
 #[test]
 fn live_home_playlists_preserve_ids_covers_and_deduplicate_next_batches() -> Result<()> {
@@ -180,7 +309,7 @@ fn placeholder_account_is_resolved_from_server_and_cached_without_losing_the_ses
     let account = s.call(Request::new("account", json!({})))?;
     assert_eq!(
         account,
-        json!({"id":"7512772704484722704","name":"真实昵称"})
+        json!({"id":"7512772704484722704","name":"真实昵称","imageUrl":""})
     );
     assert_eq!(s.call(Request::new("account", json!({})))?, account);
     assert_eq!(

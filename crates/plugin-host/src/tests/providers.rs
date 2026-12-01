@@ -185,6 +185,9 @@ fn qishui_qr_uses_the_current_scan_page_and_waits_for_confirmed_session() -> Res
     );
     drop(s);
     let mut restarted = session(provider("qishui"), dir.path());
+    restarted.host.borrow_mut().fixture = Some(json!({
+        "https://api.qishui.com/luna/pc/me":{"my_info":{"id":"7512772704484722704","nickname":"汽水用户"}}
+    }));
     assert_eq!(
         restarted.call(Request::new("account", json!({})))?["name"],
         "汽水用户"

@@ -10,8 +10,12 @@ use std::{
     },
     time::Duration,
 };
+pub enum CoverKey {
+    Item(ResourceKey),
+    Account(ResourceKey),
+}
 pub struct Cover {
-    pub key: ResourceKey,
+    pub key: CoverKey,
     pub url: String,
     pub domains: Vec<String>,
     pub generation: u64,
@@ -21,7 +25,7 @@ pub fn worker(
     generation: Arc<AtomicU64>,
 ) -> (
     mpsc::SyncSender<Cover>,
-    mpsc::Receiver<(ResourceKey, String, u64)>,
+    mpsc::Receiver<(CoverKey, String, u64)>,
 ) {
     let (tx, rx) = mpsc::sync_channel::<Cover>(128);
     let (out, results) = mpsc::channel();
@@ -33,7 +37,8 @@ pub fn worker(
             .unwrap();
         let _ = std::fs::create_dir_all(&root);
         for job in rx {
-            if generation.load(Ordering::Relaxed) != job.generation
+            if (matches!(job.key, CoverKey::Item(_))
+                && generation.load(Ordering::Relaxed) != job.generation)
                 || !music_plugin_host::media_allowed(&job.url, &job.domains)
             {
                 continue;

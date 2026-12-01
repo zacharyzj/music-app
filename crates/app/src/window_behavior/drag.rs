@@ -25,7 +25,7 @@ use winit::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Rect {
+pub(crate) struct Rect {
     pub left: i32,
     pub top: i32,
     pub width: i32,
@@ -55,7 +55,7 @@ impl From<Rect> for RECT {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Monitor {
+pub(crate) struct Monitor {
     pub bounds: Rect,
     pub work: Rect,
     pub dpi: u32,
@@ -110,10 +110,22 @@ impl Drag {
             height,
         }
     }
+
+    fn fixed_placement(self, monitor: Monitor, cursor: POINT, logical: (i32, i32)) -> Rect {
+        let scale = f64::from(monitor.dpi) / 96.0;
+        let width = (f64::from(logical.0) * scale).round() as i32;
+        let height = (f64::from(logical.1) * scale).round() as i32;
+        Rect {
+            left: cursor.x - (self.grab_x * f64::from(width)).round() as i32,
+            top: cursor.y - (self.grab_y * scale).round() as i32,
+            width: width.min(monitor.work.width),
+            height: height.min(monitor.work.height),
+        }
+    }
 }
 
 #[derive(Default)]
-pub(super) struct DragState {
+pub(crate) struct DragState {
     hwnd: Cell<HWND>,
     drag: Cell<Option<Drag>>,
     placement: Cell<Option<Rect>>,
@@ -122,11 +134,24 @@ pub(super) struct DragState {
     // an already queued winit ScaleFactorChanged cannot undo the final size.
     pub dpi_during_drag: Cell<bool>,
     pub minimum: Cell<(i32, i32)>,
+    pub logical_size: Cell<Option<(i32, i32)>>,
+    pub suspended: Cell<bool>,
     #[cfg(test)]
     pub input: Cell<Option<(POINT, Monitor)>>,
 }
 
 impl DragState {
+    pub fn suspend(&self, suspended: bool) {
+        self.suspended.set(suspended);
+        self.end();
+        self.dpi.set(None);
+        self.dpi_during_drag.set(false);
+    }
+
+    pub fn is_dragging(&self) -> bool {
+        self.drag.get().is_some()
+    }
+
     pub fn attach(self: &Rc<Self>, window: &Window) {
         let Ok(handle) = window.window_handle() else {
             return;
@@ -209,7 +234,20 @@ impl DragState {
         }
         let (cursor, monitor) = self.cursor_monitor()?;
         let minimum = minimum_outer(hwnd, self.minimum.get(), monitor.dpi);
-        let placement = drag.placement(monitor, cursor, minimum);
+        let placement = self.logical_size.get().map_or_else(
+            || drag.placement(monitor, cursor, minimum),
+            |logical| {
+                let mut rect = drag.fixed_placement(monitor, cursor, logical);
+                if let Some(size) = crate::mini_player::floating_size(slint::PhysicalPosition::new(
+                    cursor.x, cursor.y,
+                )) {
+                    rect.width = size.width as i32;
+                    rect.height = size.height as i32;
+                    rect.left = cursor.x - (drag.grab_x * f64::from(rect.width)).round() as i32;
+                }
+                rect
+            },
+        );
         self.dpi.set(Some(monitor.dpi));
         self.placement.set(Some(placement));
         Some(placement)
@@ -226,7 +264,7 @@ fn normal(hwnd: HWND) -> bool {
     unsafe { IsZoomed(hwnd) == 0 && IsIconic(hwnd) == 0 }
 }
 
-pub(super) unsafe fn monitor_info(handle: HMONITOR) -> Option<Monitor> {
+pub(crate) unsafe fn monitor_info(handle: HMONITOR) -> Option<Monitor> {
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
@@ -287,6 +325,9 @@ unsafe extern "system" fn subclass(
         Rc::increment_strong_count(data as *const DragState);
         Rc::from_raw(data as *const DragState)
     };
+    if state.suspended.get() && message != WM_NCDESTROY {
+        return unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+    }
     match message {
         WM_ENTERSIZEMOVE => state.begin(hwnd),
         WM_SIZING | WM_EXITSIZEMOVE => state.end(),
@@ -391,6 +432,41 @@ mod tests {
             let same_resolution =
                 start().placement(monitor(1920, 1080, dpi), POINT { x: 350, y: 120 }, (0, 0));
             assert_eq!((same_resolution.width, same_resolution.height), (1000, 700));
+        }
+    }
+
+    #[test]
+    fn mini_bar_keeps_logical_size_and_grab_offset_across_mixed_dpi_monitors() {
+        let drag = Drag::begin(
+            Rect {
+                left: 100,
+                top: 100,
+                width: 930,
+                height: 108,
+            },
+            monitor(3840, 2160, 144),
+            POINT { x: 565, y: 127 },
+        );
+        for _ in 0..100 {
+            let portrait =
+                drag.fixed_placement(monitor(1440, 2560, 96), POINT { x: -720, y: 40 }, (620, 72));
+            assert_eq!(
+                portrait,
+                Rect {
+                    left: -1030,
+                    top: 22,
+                    width: 620,
+                    height: 72
+                }
+            );
+            assert_eq!(
+                drag.fixed_placement(
+                    monitor(3840, 2160, 144),
+                    POINT { x: 565, y: 127 },
+                    (620, 72)
+                ),
+                drag.original
+            );
         }
     }
 

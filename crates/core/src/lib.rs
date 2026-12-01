@@ -14,6 +14,10 @@ pub struct Item {
     pub key: ResourceKey,
     pub kind: String,
     pub title: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub section: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub compact: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub search_aliases: Vec<String>,
     pub subtitle: String,

@@ -3,15 +3,28 @@ use anyhow::Result;
 use serde_json::json;
 use slint::winit_030::{WinitWindowAccessor, winit};
 use slint::{ComponentHandle, PhysicalPosition};
-use std::{cell::Cell, path::PathBuf, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    path::PathBuf,
+    rc::Rc,
+    time::Duration,
+};
 use windows_sys::Win32::{
     Foundation::POINT,
     Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
+    UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
 };
 use winit::platform::windows::WindowExtWindows;
 
+#[cfg(test)]
+mod native_tests;
+mod taskbar;
+
 const ENABLED: &str = "mini-player-enabled";
 const POSITION: &str = "mini-player-position";
+const STYLE: &str = "mini-player-style";
+const TASKBAR_POSITIONS: &str = "mini-player-taskbar-positions";
+pub(crate) const FLOATING_WIDTH: u32 = 420;
 
 fn clamp_position(
     position: PhysicalPosition,
@@ -28,7 +41,35 @@ fn clamp_position(
     )
 }
 
-fn work_area(position: PhysicalPosition) -> Option<[i32; 4]> {
+struct FloatingArea {
+    bounds: [i32; 4],
+    dpi: u32,
+    bar: Option<taskbar::Rect>,
+}
+
+impl FloatingArea {
+    fn size(&self) -> slint::PhysicalSize {
+        slint::PhysicalSize::new(
+            (FLOATING_WIDTH * self.dpi / 96).min((self.bounds[2] - self.bounds[0]).max(1) as u32),
+            self.bar
+                .map_or(48 * self.dpi / 96, |b| b.height().max(1) as u32),
+        )
+    }
+
+    fn place(&self, position: PhysicalPosition) -> PhysicalPosition {
+        let size = self.size();
+        let mut p = clamp_position(position, size, self.bounds);
+        if let Some(bar) = self.bar {
+            let threshold = (12 * self.dpi / 96) as i32;
+            if p.y < bar.0[3] + threshold && p.y + size.height as i32 > bar.0[1] - threshold {
+                p.y = bar.0[1];
+            }
+        }
+        clamp_position(p, size, self.bounds)
+    }
+}
+
+fn floating_area(position: PhysicalPosition) -> Option<FloatingArea> {
     let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
     info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
     let monitor = unsafe {
@@ -43,8 +84,30 @@ fn work_area(position: PhysicalPosition) -> Option<[i32; 4]> {
     if unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
         return None;
     }
-    let r = info.rcWork;
-    Some([r.left, r.top, r.right, r.bottom])
+    let r = info.rcMonitor;
+    let (mut dpi, mut dpi_y) = (96, 96);
+    unsafe {
+        GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
+    }
+    let dpi = dpi.max(96);
+    let bar = taskbar::monitor_bar(monitor).filter(|b| b.height() >= (28 * dpi / 96) as i32);
+    Some(FloatingArea {
+        bounds: [r.left, r.top, r.right, r.bottom],
+        dpi,
+        bar,
+    })
+}
+
+pub(crate) fn floating_size(position: PhysicalPosition) -> Option<slint::PhysicalSize> {
+    floating_area(position).map(|area| area.size())
+}
+
+pub(crate) fn round_floating(window: &slint::Window) {
+    taskbar::round_floating(window);
+}
+
+pub(crate) fn present_embedded(window: &slint::Window) {
+    let _ = taskbar::present(window);
 }
 
 fn show(mini: &MiniPlayer, ui: &AppWindow, root: &std::path::Path) -> Result<()> {
@@ -70,31 +133,36 @@ fn show(mini: &MiniPlayer, ui: &AppWindow, root: &std::path::Path) -> Result<()>
             .flatten()
             .unwrap_or_else(|| ui.window().position())
     });
-    let work = work_area(anchor);
-    let scale = ui.window().scale_factor();
-    let size = slint::PhysicalSize::new((620.0 * scale) as u32, (72.0 * scale) as u32);
+    let area = floating_area(anchor);
+    let dpi = area.as_ref().map_or(96, |a| a.dpi);
+    let size = area.as_ref().map_or(
+        slint::PhysicalSize::new(FLOATING_WIDTH, 48),
+        FloatingArea::size,
+    );
     let position = stored.unwrap_or_else(|| {
-        work.map_or(anchor, |r| {
+        area.as_ref().map_or(anchor, |a| {
+            let r = a.bounds;
             PhysicalPosition::new(
                 r[0] + (r[2] - r[0] - size.width as i32) / 2,
-                r[3] - size.height as i32 - 12,
+                a.bar.map_or(r[3] - size.height as i32, |b| b.0[1]),
             )
         })
     });
-    mini.window()
-        .set_position(work.map_or(position, |r| clamp_position(position, size, r)));
+    let position = area.as_ref().map_or(position, |a| a.place(position));
+    taskbar::move_to(mini.window(), position);
+    taskbar::raise_floating(mini.window());
     mini.show()?;
     mini.window().with_winit_window(|native| {
         native.set_skip_taskbar(true);
         native.set_resizable(false);
     });
-    if let Some(work) = work {
-        mini.window().set_position(clamp_position(
-            mini.window().position(),
-            mini.window().size(),
-            work,
-        ));
-    }
+    taskbar::sync_size(mini.window(), dpi, size.width as i32, size.height as i32);
+    mini.window().set_size(size);
+    // Winit's outer-position setter is asynchronous. Reuse the intended
+    // desktop position instead of clamping the previous taskbar coordinates.
+    taskbar::move_to(mini.window(), position);
+    taskbar::raise_floating(mini.window());
+    round_floating(mini.window());
     Ok(())
 }
 
@@ -117,15 +185,131 @@ fn restore(ui: &AppWindow) {
     }
 }
 
+struct Bar {
+    mini: MiniPlayer,
+    root: PathBuf,
+    enabled: Cell<bool>,
+    embedded: Cell<bool>,
+    drag: Rc<crate::window_behavior::drag::DragState>,
+    host: RefCell<Option<taskbar::Host>>,
+    last: Cell<Option<PhysicalPosition>>,
+    timer: slint::Timer,
+}
+
+impl Bar {
+    fn save_position(&self) -> Result<()> {
+        if self.mini.get_embedded() || !self.mini.window().is_visible() || self.drag.is_dragging() {
+            return Ok(());
+        }
+        let p = self.mini.window().position();
+        if self.last.get() != Some(p) {
+            Library::open(&self.root)?.set(POSITION, json!({"x":p.x,"y":p.y}))?;
+            self.last.set(Some(p));
+        }
+        Ok(())
+    }
+
+    fn apply(&self, ui: &AppWindow) -> Result<()> {
+        self.save_position()?;
+        taskbar::detach(self.mini.window());
+        self.mini.hide()?;
+        self.drag.suspend(self.embedded.get());
+        self.mini.set_embedded(self.embedded.get());
+        self.host.replace(None);
+        ui.set_mini_player_enabled(self.enabled.get());
+        ui.set_mini_player_style(i32::from(self.embedded.get()));
+        if self.enabled.get() {
+            sync(&self.mini, ui);
+            if self.embedded.get() {
+                let mut host = taskbar::Host::new();
+                host.positions =
+                    serde_json::from_value(Library::open(&self.root)?.get(TASKBAR_POSITIONS))
+                        .unwrap_or_default();
+                self.host.replace(Some(host));
+            } else {
+                show(&self.mini, ui, &self.root)?;
+            }
+            self.update(ui);
+        } else {
+            ui.set_mini_player_status("选择样式后开启播放条".into());
+        }
+        Ok(())
+    }
+
+    fn update(&self, ui: &AppWindow) {
+        if !self.enabled.get() {
+            return;
+        }
+        sync(&self.mini, ui);
+        if let Some(host) = self.host.borrow_mut().as_mut() {
+            match host.update(&self.mini, ui) {
+                Ok(()) => ui.set_mini_player_status("按住左侧把手调整空位，位置自动保存".into()),
+                Err(error) => {
+                    let _ = self.mini.hide();
+                    ui.set_mini_player_status(error.to_string().into());
+                }
+            }
+        } else if !self.drag.is_dragging() {
+            let p = self.mini.window().position();
+            let current = self.mini.window().size();
+            let center = PhysicalPosition::new(
+                p.x + current.width as i32 / 2,
+                p.y + current.height as i32 / 2,
+            );
+            if let Some(area) = floating_area(center) {
+                let size = area.size();
+                taskbar::sync_size(
+                    self.mini.window(),
+                    area.dpi,
+                    size.width as i32,
+                    size.height as i32,
+                );
+                self.mini.window().with_winit_window(|native| {
+                    let expected = winit::dpi::PhysicalSize::new(size.width, size.height);
+                    if native.inner_size() != expected {
+                        let _ = native.request_inner_size(expected);
+                    }
+                });
+                let clamped = area.place(p);
+                if clamped != p {
+                    taskbar::move_to(self.mini.window(), clamped);
+                }
+            }
+            taskbar::raise_floating(self.mini.window());
+            let _ = self.save_position();
+            ui.set_mini_player_status("可拖动覆盖任务栏，高度随屏幕任务栏调整".into());
+        }
+    }
+
+    fn close(&self, ui: &AppWindow) {
+        self.enabled.set(false);
+        if let Err(error) = self
+            .apply(ui)
+            .and_then(|_| Library::open(&self.root)?.set(ENABLED, json!(false)))
+        {
+            ui.invoke_notify_row(error.to_string().into());
+        }
+        if !ui.window().is_visible() && !ui.get_close_to_tray() {
+            restore(ui);
+        }
+    }
+}
+
 pub(super) fn install(ui: &AppWindow, db: &Library, root: PathBuf) -> Result<()> {
     let mini = MiniPlayer::new()?;
-    sync(&mini, ui);
+    let drag = crate::window_behavior::install_bar(&mini);
+    let bar = Rc::new(Bar {
+        mini,
+        root,
+        drag,
+        enabled: Cell::new(db.get(ENABLED) == true),
+        embedded: Cell::new(db.get(STYLE) == "taskbar"),
+        host: RefCell::new(None),
+        last: Cell::new(None),
+        timer: slint::Timer::default(),
+    });
     ui.set_supports_mini_player(true);
-    let enabled = Rc::new(Cell::new(db.get(ENABLED) == true));
-    if enabled.get() {
-        show(&mini, ui, &root)?;
-    }
-    ui.set_mini_player_enabled(enabled.get());
+    bar.apply(ui)?;
 
     let weak = ui.as_weak();
     ui.window().on_close_requested(move || {
@@ -134,81 +318,91 @@ pub(super) fn install(ui: &AppWindow, db: &Library, root: PathBuf) -> Result<()>
         }
         slint::CloseRequestResponse::HideWindow
     });
-
     let weak = ui.as_weak();
-    let wm = mini.as_weak();
-    let state = enabled.clone();
-    let location = root.clone();
-    mini.on_action(move |action| {
-        let Some(ui) = weak.upgrade() else { return };
+    let state = Rc::downgrade(&bar);
+    bar.mini.on_action(move |action| {
+        let (Some(ui), Some(bar)) = (weak.upgrade(), state.upgrade()) else {
+            return;
+        };
         match action.as_str() {
             "restore" => restore(&ui),
-            "close" => {
-                state.set(false);
-                ui.set_mini_player_enabled(false);
-                if let Some(mini) = wm.upgrade() {
-                    let _ = mini.hide();
-                }
-                if !ui.window().is_visible() && !ui.get_close_to_tray() {
-                    restore(&ui);
-                }
-                if let Err(error) =
-                    Library::open(&location).and_then(|db| db.set(ENABLED, json!(false)))
-                {
-                    ui.invoke_notify_row(error.to_string().into());
-                }
-            }
+            "close" => bar.close(&ui),
             "previous" | "pause" | "next" | "favorite-current" => ui.invoke_action(action),
             _ => {}
         }
     });
-
-    let timer = slint::Timer::default();
     let weak = ui.as_weak();
-    let wm = mini.as_weak();
-    let state = enabled.clone();
-    let location = root.clone();
-    let last = Cell::new(None);
-    timer.start(
+    let state = Rc::downgrade(&bar);
+    bar.mini.on_taskbar_drag(move |down| {
+        let (Some(ui), Some(bar)) = (weak.upgrade(), state.upgrade()) else {
+            return;
+        };
+        // End with one final placement before releasing the drag anchor.
+        if !down {
+            bar.update(&ui);
+        }
+        if let Some(host) = bar.host.borrow_mut().as_mut() {
+            host.drag(&bar.mini, down);
+            if !down
+                && let Err(error) = Library::open(&bar.root)
+                    .and_then(|db| db.set(TASKBAR_POSITIONS, json!(host.positions)))
+            {
+                ui.invoke_notify_row(format!("无法保存播放条位置 · {error}").into());
+            }
+        }
+    });
+    let weak = ui.as_weak();
+    let state = Rc::downgrade(&bar);
+    bar.mini.on_taskbar_drag_moved(move || {
+        if let (Some(ui), Some(bar)) = (weak.upgrade(), state.upgrade()) {
+            bar.update(&ui);
+        }
+    });
+    let weak = ui.as_weak();
+    let state = Rc::downgrade(&bar);
+    bar.mini.window().on_close_requested(move || {
+        if let (Some(ui), Some(bar)) = (weak.upgrade(), state.upgrade()) {
+            bar.close(&ui);
+        }
+        slint::CloseRequestResponse::HideWindow
+    });
+    let weak = ui.as_weak();
+    let state = Rc::downgrade(&bar);
+    bar.timer.start(
         slint::TimerMode::Repeated,
         Duration::from_millis(250),
         move || {
-            if !state.get() {
-                return;
-            }
-            let (Some(ui), Some(mini)) = (weak.upgrade(), wm.upgrade()) else {
-                return;
-            };
-            sync(&mini, &ui);
-            let p = mini.window().position();
-            if last.get() != Some(p)
-                && Library::open(&location)
-                    .and_then(|db| db.set(POSITION, json!({"x":p.x,"y":p.y})))
-                    .is_ok()
-            {
-                last.set(Some(p));
+            if let (Some(ui), Some(bar)) = (weak.upgrade(), state.upgrade()) {
+                bar.update(&ui);
             }
         },
     );
-
     let weak = ui.as_weak();
+    let state = bar.clone();
     ui.on_toggle_mini_player(move |on| {
-        let _keep_timer = &timer;
         let Some(ui) = weak.upgrade() else { return };
-        let apply = || -> Result<()> {
-            if on {
-                sync(&mini, &ui);
-                show(&mini, &ui, &root)?;
-            } else {
-                mini.hide()?;
-            }
-            Library::open(&root)?.set(ENABLED, json!(on))?;
-            enabled.set(on);
-            ui.set_mini_player_enabled(on);
-            Ok(())
-        };
-        if let Err(error) = apply() {
+        state.enabled.set(on);
+        if let Err(error) = state
+            .apply(&ui)
+            .and_then(|_| Library::open(&state.root)?.set(ENABLED, json!(on)))
+        {
             ui.invoke_notify_row(format!("无法切换迷你播放条 · {error}").into());
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_select_mini_player_style(move |index| {
+        if !(0..=1).contains(&index) {
+            return;
+        }
+        let Some(ui) = weak.upgrade() else { return };
+        bar.embedded.set(index == 1);
+        if let Err(error) = bar.apply(&ui).and_then(|_| {
+            Library::open(&bar.root)?.set(
+                STYLE,
+                json!(if index == 1 { "taskbar" } else { "floating" }),
+            )
+        }) {
+            ui.invoke_notify_row(format!("无法切换播放条样式 · {error}").into());
         }
     });
     Ok(())
@@ -217,6 +411,38 @@ pub(super) fn install(ui: &AppWindow, db: &Library, root: PathBuf) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn floating_bar_overlays_the_taskbar_and_matches_its_physical_height() {
+        for (bounds, dpi, bar) in [
+            ([0, 0, 3840, 2160], 144, [0, 2088, 3840, 2160]),
+            ([-1440, -219, 0, 2341], 96, [-1440, 2293, 0, 2341]),
+            ([0, 0, 1920, 1080], 96, [0, 0, 1920, 40]),
+        ] {
+            let area = FloatingArea {
+                bounds,
+                dpi,
+                bar: Some(taskbar::Rect(bar)),
+            };
+            assert_eq!(area.size().height as i32, bar[3] - bar[1]);
+            let aligned = PhysicalPosition::new(bounds[0] + 30, bar[1]);
+            assert_eq!(area.place(aligned), aligned);
+            assert_eq!(
+                area.place(PhysicalPosition::new(aligned.x, aligned.y + 6)),
+                aligned
+            );
+        }
+        let desktop = FloatingArea {
+            bounds: [-1440, -219, 0, 2341],
+            dpi: 96,
+            bar: None,
+        };
+        assert_eq!(desktop.size(), slint::PhysicalSize::new(FLOATING_WIDTH, 48));
+        assert_eq!(
+            desktop.place(PhysicalPosition::new(-1200, 300)),
+            PhysicalPosition::new(-1200, 300)
+        );
+    }
 
     #[test]
     fn saved_bar_position_is_clamped_inside_a_work_area_with_negative_coordinates() {
@@ -281,6 +507,42 @@ mod tests {
         assert!(actions.borrow().is_empty());
         crate::test_ui::click(mini.window(), 605.0, 15.0);
         assert_eq!(actions.take(), ["close"]);
+        mini.set_embedded(true);
+        let drag_events = Rc::new(RefCell::new(Vec::new()));
+        let events = drag_events.clone();
+        mini.on_taskbar_drag(move |down| events.borrow_mut().push(down));
+        mini.window().set_size(slint::PhysicalSize::new(500, 48));
+        crate::test_ui::click(mini.window(), 100.0, 24.0);
+        assert!(drag_events.borrow().is_empty());
+        crate::test_ui::click(mini.window(), 15.0, 24.0);
+        assert_eq!(*drag_events.borrow(), [true, false]);
+        mini.set_has_track(true);
+        mini.set_favorite(crate::FavoriteState::Liked);
+        for width in [500, 360, 260] {
+            mini.window().set_size(slint::PhysicalSize::new(width, 48));
+            let frame = mini.window().take_snapshot()?;
+            assert_eq!(
+                frame.as_bytes()[3],
+                0,
+                "embedded background must be transparent"
+            );
+            if let Some(dir) = std::env::var_os("MUSIC_API_MINI_CAPTURE_DIR") {
+                image::RgbaImage::from_raw(
+                    frame.width(),
+                    frame.height(),
+                    frame.as_bytes().to_vec(),
+                )
+                .unwrap()
+                .save(PathBuf::from(dir).join(format!("mini-taskbar-{width}.png")))?;
+            }
+            for x in [354.0, 390.0, 426.0, 460.0] {
+                crate::test_ui::click(mini.window(), x - (500 - width) as f32, 24.0);
+            }
+            assert_eq!(
+                actions.take(),
+                ["previous", "pause", "next", "favorite-current"]
+            );
+        }
         Ok(())
     }
 }
