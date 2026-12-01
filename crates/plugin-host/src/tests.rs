@@ -506,7 +506,15 @@ fn rejects_zip_traversal_and_duplicate_manifest() {
 fn start_qr_login(s: &mut Session) -> Value {
     s.eval::<()>("let qrClock=Date.now(); Date.now=()=>qrClock;")
         .unwrap();
-    s.call(Request::new("loginStart", json!({}))).unwrap()
+    let mut start = s.call(Request::new("loginStart", json!({}))).unwrap();
+    // loginStart only pumps a bounded time slice. A busy runner can return the
+    // attempt key before the async QR request finishes; poll without advancing
+    // the fixture clock so this helper waits for creation, not confirmation.
+    let ready = poll_qr_after(s, &start, 0).unwrap();
+    assert_eq!(ready["status"], "waiting");
+    start["qr"] = ready["qr"].clone();
+    start["message"] = ready["message"].clone();
+    start
 }
 
 fn poll_qr_after(s: &mut Session, start: &Value, millis: u32) -> Result<Value> {
