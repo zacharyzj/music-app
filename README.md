@@ -4,11 +4,11 @@ Music Player 是用 Rust、Slint 和 libmpv 构建的本地优先音乐播放器
 
 ## 下载安装
 
-| 平台 | 0.2.26 正式包 | 使用方式 |
+| 平台 | 0.2.27 正式包 | 使用方式 |
 | --- | --- | --- |
-| Windows x64 | [下载单文件 EXE](https://github.com/zacharyzj/music-app/releases/download/plugins-v0.2.26/MusicPlayer-windows-x64-0.2.26.exe) | 双击运行。首次启动时会将内置的 libmpv 释放到当前用户的缓存目录，后续启动复用同一份 DLL。 |
-| Windows x64 便携目录 | [下载 ZIP](https://github.com/zacharyzj/music-app/releases/download/plugins-v0.2.26/MusicPlayer-windows-x64-0.2.26.zip) | 完整解压后运行 `music-app.exe`。`mpv-2.dll` 和使用文档已放在同一包内。 |
-| Android 8.0 及以上，ARM64 | [下载 APK](https://github.com/zacharyzj/music-app/releases/download/plugins-v0.2.26/MusicPlayer-android-arm64-v8a-0.2.26.apk) | 打开 APK，按系统提示安装。已有正式版可直接覆盖升级。 |
+| Windows x64 | [下载单文件 EXE](https://github.com/zacharyzj/music-app/releases/download/plugins-v0.2.27/MusicPlayer-windows-x64-0.2.27.exe) | 双击运行。首次启动时会将内置的 libmpv 释放到当前用户的缓存目录，后续启动复用同一份 DLL。 |
+| Windows x64 便携目录 | [下载 ZIP](https://github.com/zacharyzj/music-app/releases/download/plugins-v0.2.27/MusicPlayer-windows-x64-0.2.27.zip) | 完整解压后运行 `music-app.exe`。`mpv-2.dll` 和使用文档已放在同一包内。 |
+| Android 8.0 及以上，ARM64 | [下载 APK](https://github.com/zacharyzj/music-app/releases/download/plugins-v0.2.27/MusicPlayer-android-arm64-v8a-0.2.27.apk) | 打开 APK，按系统提示安装。已有正式版可直接覆盖升级。 |
 
 播放器会在启动时检查 GitHub 正式版。也可以到「设置与插件 → 播放器更新」手动检查。「下载新版」会打开适合当前系统和架构的附件，缺少对应附件时会打开发布页。Windows 用户退出旧播放器后即可换用新文件。[所有版本](https://github.com/zacharyzj/music-app/releases)
 
@@ -53,7 +53,7 @@ Windows 可直接用手机扫码。Android 登录网易云、哔哩哔哩或汽�
 
 播放器会记住上次的音乐源、页面、歌单、队列、曲目和进度，也保存音量、静音、视频倍速和首选画质。退出时正在播放的曲目会从原位置继续，已暂停的曲目保留暂停状态。
 
-- **Windows** 支持调节窗口大小、跨 DPI 及横竖屏拖动。标题栏跟随深浅主题。「设置与插件 → 音乐与外观 → 迷你播放条」显示封面、歌曲、歌词和播放/喜欢控制。可选「桌面悬浮」或「任务栏内嵌」：0.2.26 修复内嵌显示，按住左侧把手可在任务栏空白区域调整位置，避开图标和通知区，并按屏幕保存位置；内嵌条随主窗口切换任务栏，副屏未开启任务栏时使用已有任务栏。内嵌背景透明，文字跟随任务栏深浅主题；悬浮条采用圆角窗口，只能按住左侧把手拖动，可跨屏移动、覆盖任务栏，靠近任务栏时对齐上下沿，高度随所在屏幕的任务栏调整。悬浮与内嵌默认宽度分别为 420 和 360 逻辑像素，长歌名省略显示，控制按钮保留。空位不足时内嵌条自动收起，可切换悬浮样式。点击封面返回主窗口。启用系统托盘后，悬停显示歌曲，右键菜单可控制播放。「音乐与外观 → 关闭窗口时」可选择退出或隐藏到系统托盘，隐藏后继续播放和下载。
+- **Windows** 支持调节窗口大小、跨 DPI 及横竖屏拖动。标题栏跟随深浅主题。「设置与插件 → 音乐与外观 → 迷你播放条」显示封面、歌曲、歌词和播放/喜欢控制。可选「桌面悬浮」或「任务栏内嵌」：0.2.26 修复内嵌显示，按住左侧把手可在任务栏空白区域调整位置，避开图标和通知区，并按屏幕保存位置；内嵌条随主窗口切换任务栏，副屏未开启任务栏时使用已有任务栏。内嵌背景透明，文字跟随任务栏深浅主题；悬浮条采用圆角窗口，只能按住左侧把手拖动，可跨屏移动、覆盖任务栏，靠近任务栏时对齐上下沿，高度随所在屏幕的任务栏调整。悬浮与内嵌默认宽度分别为 420 和 360 逻辑像素，长歌名省略显示，播放/暂停按钮使用灰色圆形底色，切歌和喜欢按钮使用透明底色；拖动把手与关闭按钮仅在鼠标移入播放条时显示。空位不足时内嵌条自动收起，可切换悬浮样式。点击封面返回主窗口。启用系统托盘后，悬停显示歌曲，右键菜单可控制播放。「音乐与外观 → 关闭窗口时」可选择退出或隐藏到系统托盘，隐藏后继续播放和下载。
 - **Android** 可通过系统媒体控件暂停、继续和切歌。手机优先使用系统字体显示歌名与歌词，随包的精简备用字库补足界面用字。
 
 ### 桌面播放栏快捷键

@@ -507,6 +507,54 @@ mod tests {
         assert!(actions.borrow().is_empty());
         crate::test_ui::click(mini.window(), 605.0, 15.0);
         assert_eq!(actions.take(), ["close"]);
+        let pixel = |frame: &slint::SharedPixelBuffer<slint::Rgba8Pixel>, x: u32, y: u32| {
+            let offset = ((y * frame.width() + x) * 4) as usize;
+            <[u8; 4]>::try_from(&frame.as_bytes()[offset..offset + 4]).unwrap()
+        };
+        mini.set_has_track(true);
+        mini.set_favorite(crate::FavoriteState::Liked);
+        for embedded in [false, true] {
+            mini.set_embedded(embedded);
+            mini.window().set_size(slint::PhysicalSize::new(500, 48));
+            mini.window()
+                .dispatch_event(slint::platform::WindowEvent::PointerExited);
+            let idle = mini.window().take_snapshot()?;
+            let background = pixel(&idle, 250, 42);
+            // Invisible tools keep their layout space; only play/pause has a filled disc.
+            for (x, y) in [(15, 24), (485, 15), (343, 12), (415, 12), (449, 12)] {
+                assert_eq!(pixel(&idle, x, y), background);
+            }
+            let play_background = pixel(&idle, 390, 12);
+            assert_ne!(play_background, background);
+            for x in [100.0, 390.0] {
+                mini.window()
+                    .dispatch_event(slint::platform::WindowEvent::PointerMoved {
+                        position: slint::LogicalPosition::new(x, 24.0),
+                    });
+                let hover = mini.window().take_snapshot()?;
+                assert_ne!(pixel(&hover, 15, 24), background);
+                assert_ne!(pixel(&hover, 485, 15), background);
+                assert_eq!(pixel(&hover, 390, 12), play_background);
+                for x in [343, 415, 449] {
+                    assert_eq!(pixel(&hover, x, 12), background);
+                }
+                if let Some(dir) = std::env::var_os("MUSIC_API_MINI_CAPTURE_DIR") {
+                    for (state, frame) in [("idle", &idle), ("hover", &hover)] {
+                        let style = if embedded { "taskbar" } else { "floating" };
+                        image::RgbaImage::from_raw(
+                            frame.width(),
+                            frame.height(),
+                            frame.as_bytes().to_vec(),
+                        )
+                        .unwrap()
+                        .save(PathBuf::from(&dir).join(format!("mini-{style}-{state}.png")))?;
+                    }
+                }
+            }
+            mini.window()
+                .dispatch_event(slint::platform::WindowEvent::PointerExited);
+            assert_eq!(idle.as_bytes(), mini.window().take_snapshot()?.as_bytes());
+        }
         mini.set_embedded(true);
         let drag_events = Rc::new(RefCell::new(Vec::new()));
         let events = drag_events.clone();

@@ -675,7 +675,10 @@ pub(super) fn present(window: &slint::Window) -> Result<()> {
                 ((u16::from(src[2]) * alpha + 127) / 255) as u8,
                 ((u16::from(src[1]) * alpha + 127) / 255) as u8,
                 ((u16::from(src[0]) * alpha + 127) / 255) as u8,
-                src[3],
+                // Zero-alpha pixels in layered windows pass mouse input through.
+                // Keep the full transparent bar hit-testable, including hidden
+                // hover controls and the gaps inside playback/favorite icons.
+                src[3].max(1),
             ];
         }
         let old = SelectObject(dc, bitmap);

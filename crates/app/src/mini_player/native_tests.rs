@@ -14,7 +14,7 @@ use windows_sys::Win32::{
 
 // Capture only the test window's on-screen rectangle. An off-screen Slint
 // snapshot can pass even when Explorer's compositor hides the child surface.
-fn capture_visible_bar(mini: &MiniPlayer) -> Result<()> {
+fn capture_visible_bar(mini: &MiniPlayer, state: &str) -> Result<()> {
     use windows_sys::Win32::{
         Graphics::Gdi::{
             BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleDC,
@@ -81,29 +81,48 @@ fn capture_visible_bar(mini: &MiniPlayer) -> Result<()> {
     if let Some(dir) = std::env::var_os("MUSIC_API_MINI_CAPTURE_DIR") {
         image::RgbaImage::from_raw(width as u32, height as u32, pixels.clone())
             .unwrap()
-            .save(PathBuf::from(dir).join(if mini.get_embedded() {
-                "mini-visible-taskbar.png"
-            } else {
-                "mini-visible-floating.png"
-            }))?;
+            .save(PathBuf::from(dir).join(format!(
+                "mini-visible-{}-{state}.png",
+                if mini.get_embedded() {
+                    "taskbar"
+                } else {
+                    "floating"
+                }
+            )))?;
     }
-    let hit = unsafe {
-        WindowFromPoint(POINT {
-            x: rect.right - (110.0 * mini.window().scale_factor()) as i32,
-            y: rect.top + height / 2,
-        })
-    };
-    if hit != handle {
-        let mut pid = 0;
-        unsafe {
-            windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(hit, &mut pid);
+    let scale = mini.window().scale_factor();
+    let logical_width = width as f32 / scale;
+    for (name, x, y) in [
+        (
+            "play gap",
+            logical_width - 110.0,
+            height as f32 / scale / 2.0,
+        ),
+        ("play padding", logical_width - 122.0, 12.0),
+        ("favorite padding", logical_width - 51.0, 12.0),
+        ("drag handle", 15.0, height as f32 / scale / 2.0),
+        ("close", logical_width - 15.0, 15.0),
+    ] {
+        let hit = unsafe {
+            WindowFromPoint(POINT {
+                x: rect.left + (x * scale) as i32,
+                y: rect.top + (y * scale) as i32,
+            })
+        };
+        if hit != handle {
+            let mut pid = 0;
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
+                    hit, &mut pid,
+                );
+            }
+            eprintln!("covering window process id={pid}");
         }
-        eprintln!("covering window process id={pid}");
+        ensure!(
+            hit == handle,
+            "{name} hit {hit:?} instead of test bar {handle:?}"
+        );
     }
-    ensure!(
-        hit == handle,
-        "visible centre hit {hit:?} instead of test bar {handle:?}"
-    );
     let expected = mini.window().take_snapshot()?;
     let mut matched = 0;
     let mut compared = 0;
@@ -371,6 +390,8 @@ fn embedded_parent_and_cross_monitor_drag_keep_native_and_rendered_geometry_in_s
                         );
                         let scale = mini.window().scale_factor();
                         expected = Some((drag::Rect::from(inner), (scale * 96.0).round() as u32));
+                        mini.window()
+                            .dispatch_event(slint::platform::WindowEvent::PointerExited);
                     }
                     9 => {
                         if inspect && inspection_ticks < 10 {
@@ -379,7 +400,25 @@ fn embedded_parent_and_cross_monitor_drag_keep_native_and_rendered_geometry_in_s
                             return Ok(false);
                         }
                         if inspect {
-                            capture_visible_bar(&mini)?;
+                            capture_visible_bar(
+                                &mini,
+                                if drag_checked {
+                                    "dragged"
+                                } else if inspection_ticks == 10 {
+                                    "idle"
+                                } else {
+                                    "hover"
+                                },
+                            )?;
+                            if inspection_ticks == 10 {
+                                mini.window().dispatch_event(
+                                    slint::platform::WindowEvent::PointerMoved {
+                                        position: slint::LogicalPosition::new(100.0, 24.0),
+                                    },
+                                );
+                                inspection_ticks += 1;
+                                return Ok(false);
+                            }
                         }
                         if !drag_checked {
                             let host = host.as_mut().unwrap();
@@ -459,6 +498,8 @@ fn embedded_parent_and_cross_monitor_drag_keep_native_and_rendered_geometry_in_s
                         );
                         db.set(POSITION, json!({"x":over_taskbar.x,"y":over_taskbar.y}))?;
                         show(&mini, &ui, dir.path())?;
+                        mini.window()
+                            .dispatch_event(slint::platform::WindowEvent::PointerExited);
                         let aligned = area.place(over_taskbar);
                         expected = Some((
                             drag::Rect {
@@ -472,7 +513,23 @@ fn embedded_parent_and_cross_monitor_drag_keep_native_and_rendered_geometry_in_s
                     }
                     _ => {
                         if inspect {
-                            capture_visible_bar(&mini)?;
+                            capture_visible_bar(
+                                &mini,
+                                if inspection_ticks == 11 {
+                                    "idle"
+                                } else {
+                                    "hover"
+                                },
+                            )?;
+                            if inspection_ticks == 11 {
+                                mini.window().dispatch_event(
+                                    slint::platform::WindowEvent::PointerMoved {
+                                        position: slint::LogicalPosition::new(100.0, 24.0),
+                                    },
+                                );
+                                inspection_ticks += 1;
+                                return Ok(false);
+                            }
                         }
                         return Ok(true);
                     }
