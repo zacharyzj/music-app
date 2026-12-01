@@ -183,7 +183,9 @@ fn embedded_parent_and_cross_monitor_drag_keep_native_and_rendered_geometry_in_s
     let mini = MiniPlayer::new()?;
     mini.set_song("跨屏播放条".into());
     mini.set_artist("尺寸与操作验证".into());
-    mini.set_lyric("任务栏内嵌 / 桌面悬浮".into());
+    mini.set_lyric("让旋律慢慢流淌在此刻，让旋律慢慢流淌在此刻".into());
+    mini.set_lyric_highlighted("让旋律慢慢".into());
+    mini.set_lyric_remaining("流淌在此刻，让旋律慢慢流淌在此刻".into());
     mini.set_has_track(true);
     mini.set_playing(true);
     mini.set_favorite(crate::FavoriteState::Liked);
@@ -411,6 +413,10 @@ fn embedded_parent_and_cross_monitor_drag_keep_native_and_rendered_geometry_in_s
                                 },
                             )?;
                             if inspection_ticks == 10 {
+                                // Repaint and scroll a long lyric on the real transparent surface.
+                                mini.set_lyric_highlighted(mini.get_lyric());
+                                mini.set_lyric_remaining("".into());
+                                host.as_mut().unwrap().update(&mini, &ui)?;
                                 mini.window().dispatch_event(
                                     slint::platform::WindowEvent::PointerMoved {
                                         position: slint::LogicalPosition::new(100.0, 24.0),

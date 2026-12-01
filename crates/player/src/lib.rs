@@ -587,7 +587,7 @@ unsafe fn run(
             }
             ticks += 1;
             if active
-                && ticks % 8 == 0
+                && ticks % 3 == 0
                 && let Some(clock) = read_clock(generation, pending_seek)
             {
                 let _ = tx.send(PlayerEvent::Position(clock));

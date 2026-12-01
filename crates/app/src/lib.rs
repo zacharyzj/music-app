@@ -7,6 +7,7 @@ mod favorites;
 mod heartbeat;
 mod local_playlist;
 mod login;
+mod lyrics;
 #[cfg(windows)]
 mod mini_player;
 mod navigation;
@@ -100,8 +101,7 @@ struct UiState {
     last: Request,
     playlists: Vec<Item>,
     import: playlist_import::Import,
-    lines: Vec<(u64, String)>,
-    translations: Vec<(u64, String)>,
+    lyrics: lyrics::Lyrics,
     login_key: String,
     login_started: Option<Instant>,
     login_attempt: u64,
@@ -160,8 +160,7 @@ impl UiState {
             last: Request::new("library", json!({})),
             playlists: vec![],
             import: Default::default(),
-            lines: vec![],
-            translations: vec![],
+            lyrics: lyrics::Lyrics::default(),
             login_key: String::new(),
             login_started: None,
             login_attempt: 0,
@@ -847,11 +846,7 @@ fn play(
     state.now_playing = Some(item.clone());
     ui.set_now_artist(item.subtitle.clone().into());
     ui.set_now_cover(row(&item, &state.plugins).cover);
-    ui.set_lyric("".into());
-    ui.set_translated_lyric("".into());
-    ui.set_lyrics("".into());
-    state.lines.clear();
-    state.translations.clear();
+    state.lyrics.clear(ui);
     ui.set_busy(true);
     if tx
         .send(Job {
@@ -1096,7 +1091,7 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                         s.schedule_downloads(&ui, &job, &genr);
                     }
                 }
-                "details" if item.kind == "track" && ui.get_local_playlist() => {
+                "details" if item.kind == "track" => {
                     s.open_track_details(&ui, &job, item);
                 }
                 "open" | "video" if item.kind == "track" => {
@@ -1137,9 +1132,7 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                             .checked_sub(1)
                             .and_then(|i| s.playlists.get(i as usize))
                     {
-                        let mut args = json!({"id":p.key.id,"track":item.key.id,"source":item.key.source});
-                        if item.key.source != "local" { args["item"] = json!(item); }
-                        send(&job, &genr, "local", "addToPlaylist", args);
+                        local_playlist::add_track(&job, &genr, p, &item);
                     } else {
                         ui.invoke_notify_row(format!("《{}》已加入播放队列", item.title).into());
                         if !s.on_heartbeat_page(&ui) {
@@ -1173,6 +1166,20 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                 }
                 _ => {}
             }
+        }
+    });
+    let st = state.clone();
+    let job = tx.clone();
+    let genr = generation.clone();
+    ui.on_row_playlist_add(move |row, playlist| {
+        let s = st.borrow();
+        if let Some(item) = s
+            .items
+            .get(row as usize)
+            .filter(|item| item.kind == "track")
+            && let Some(target) = s.playlists.get(playlist as usize)
+        {
+            local_playlist::add_track(&job, &genr, target, item);
         }
     });
     let weak = ui.as_weak();
@@ -1998,23 +2005,7 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                             }
                         }
                         "lyrics" => {
-                            let text = v["lrc"].as_str().unwrap_or("");
-                            s.lines = parse_lrc(text);
-                            s.translations = parse_lrc(v["translation"].as_str().unwrap_or(""));
-                            ui.set_lyrics(if s.lines.is_empty() {
-                                if text.is_empty() {
-                                    "暂无歌词".into()
-                                } else {
-                                    text.into()
-                                }
-                            } else {
-                                s.lines
-                                    .iter()
-                                    .map(|(_, line)| line.as_str())
-                                    .collect::<Vec<_>>()
-                                    .join("\n\n")
-                                    .into()
-                            });
+                            s.lyrics.load(&ui, v["lrc"].as_str().unwrap_or(""), v["translation"].as_str().unwrap_or(""));
                         }
                         "suggest" => {
                             if reply.source == s.source
@@ -2424,22 +2415,7 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                         let p = clock.start.position;
                         ui.set_playing(s.playing);
                         resume::set_timeline(&ui, p, clock.duration);
-                        let current = s
-                            .lines
-                            .iter()
-                            .rev()
-                            .find(|(t, _)| *t <= (p * 1000.0) as u64)
-                            .map(|(_, v)| v.as_str())
-                            .unwrap_or("");
-                        ui.set_lyric(current.into());
-                        let translated = s
-                            .translations
-                            .iter()
-                            .rev()
-                            .find(|(t, _)| *t <= (p * 1000.0) as u64)
-                            .map(|(_, v)| v.as_str())
-                            .unwrap_or("");
-                        ui.set_translated_lyric(translated.into());
+                        s.lyrics.update(&ui, p, clock.duration);
                     }
                     PlayerEvent::Ended(generation)
                         if generation == s.play_generation && s.loaded.is_some() =>

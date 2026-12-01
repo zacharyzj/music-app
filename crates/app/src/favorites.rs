@@ -268,6 +268,7 @@ impl UiState {
             self.resume = None;
         }
         self.now_playing = None;
+        self.lyrics.clear(ui);
         resume::set_timeline(ui, 0., 0.);
         ui.set_current_has_video(false);
         ui.set_video_frame(slint::Image::default());

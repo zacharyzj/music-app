@@ -238,8 +238,30 @@ impl Queue {
     }
 }
 pub fn parse_lrc(input: &str) -> Vec<(u64, String)> {
+    parse_timed_lrc(input)
+        .into_iter()
+        .map(|line| (line.start_ms, line.text))
+        .collect()
+}
+
+#[derive(Debug, PartialEq)]
+pub struct LyricLine {
+    pub start_ms: u64,
+    pub text: String,
+    /// Enhanced LRC timestamps and their UTF-8 byte positions in `text`.
+    pub words: Vec<(u64, usize)>,
+}
+
+fn lyric_timestamp(tag: &str) -> Option<u64> {
+    let (m, s) = tag.split_once(':')?;
+    let (m, s) = (m.parse::<u64>().ok()?, s.parse::<f64>().ok()?);
+    (s.is_finite() && s >= 0.0).then(|| m.saturating_mul(60000).saturating_add((s * 1000.0) as u64))
+}
+
+pub fn parse_timed_lrc(input: &str) -> Vec<LyricLine> {
     let mut out = Vec::new();
     let mut offset = 0i64;
+    let input = input.trim_start_matches('\u{feff}');
     for line in input.lines() {
         if let Some(v) = line
             .strip_prefix("[offset:")
@@ -255,25 +277,82 @@ pub fn parse_lrc(input: &str) -> Vec<(u64, String)> {
             let Some((tag, next)) = rest.split_once(']') else {
                 break;
             };
-            if let Some((m, s)) = tag.split_once(':')
-                && let (Ok(m), Ok(s)) = (m.parse::<u64>(), s.parse::<f64>())
-                && s.is_finite()
-                && s >= 0.0
-            {
-                stamps.push(m.saturating_mul(60000).saturating_add((s * 1000.0) as u64));
+            if let Some(time) = lyric_timestamp(tag) {
+                stamps.push(time);
             }
             tail = next;
         }
+        let Some(&first) = stamps.first() else {
+            continue;
+        };
+        let mut text = String::new();
+        let mut words = Vec::new();
+        while let Some((before, rest)) = tail.split_once('<') {
+            text.push_str(before);
+            if let Some((tag, after)) = rest.split_once('>')
+                && let Some(time) = lyric_timestamp(tag)
+            {
+                words.push((time, text.len()));
+                tail = after;
+            } else {
+                text.push('<');
+                tail = rest;
+            }
+        }
+        text.push_str(tail);
+        if words.first().is_some_and(|(_, byte)| *byte > 0) {
+            words.insert(0, (first, 0));
+        }
+        // Malformed timing must not make the highlighted text run backwards.
+        if words.windows(2).any(|pair| pair[0].0 > pair[1].0) {
+            words.clear();
+        }
         for t in stamps {
-            out.push((t.saturating_add_signed(offset), tail.to_string()));
+            out.push(LyricLine {
+                start_ms: t.saturating_add_signed(offset),
+                text: text.clone(),
+                words: words
+                    .iter()
+                    .map(|&(time, byte)| {
+                        let shifted = time as i128 - first as i128 + t as i128 + offset as i128;
+                        (shifted.clamp(0, u64::MAX as i128) as u64, byte)
+                    })
+                    .collect(),
+            });
         }
     }
-    out.sort_by_key(|x| x.0);
+    out.sort_by_key(|line| line.start_ms);
     out
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn enhanced_lrc_keeps_word_times_offsets_and_repeated_lines() {
+        let lines = parse_timed_lrc(
+            "\u{feff}[offset:-500]\n[00:02.00][00:12.00]<00:02.20>你<00:03.00>好<00:04.00>\n[00:16.00]",
+        );
+        assert_eq!(
+            lines[0],
+            LyricLine {
+                start_ms: 1500,
+                text: "你好".into(),
+                words: vec![(1700, 0), (2500, 3), (3500, 6)],
+            }
+        );
+        assert_eq!(lines[1].words, vec![(11700, 0), (12500, 3), (13500, 6)]);
+        assert_eq!(lines[2].text, "");
+        assert_eq!(
+            parse_lrc("[00:01]literal <b> & **text**")[0].1,
+            "literal <b> & **text**"
+        );
+        assert!(
+            parse_timed_lrc("[00:01]<00:03>坏<00:02>时间")[0]
+                .words
+                .is_empty()
+        );
+    }
+
     #[test]
     fn queue_end_and_remove() {
         let mut q = Queue {

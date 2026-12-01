@@ -171,6 +171,8 @@ fn sync(mini: &MiniPlayer, ui: &AppWindow) {
     mini.set_song(ui.get_now_title());
     mini.set_artist(ui.get_now_artist());
     mini.set_lyric(ui.get_lyric());
+    mini.set_lyric_highlighted(ui.get_lyric_highlighted());
+    mini.set_lyric_remaining(ui.get_lyric_remaining());
     mini.set_cover(ui.get_now_cover());
     mini.set_playing(ui.get_playing());
     mini.set_has_track(ui.get_current_favorite() != crate::FavoriteState::NoTrack);
@@ -370,7 +372,7 @@ pub(super) fn install(ui: &AppWindow, db: &Library, root: PathBuf) -> Result<()>
     let state = Rc::downgrade(&bar);
     bar.timer.start(
         slint::TimerMode::Repeated,
-        Duration::from_millis(250),
+        Duration::from_millis(100),
         move || {
             if let (Some(ui), Some(bar)) = (weak.upgrade(), state.upgrade()) {
                 bar.update(&ui);

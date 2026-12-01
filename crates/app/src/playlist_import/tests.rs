@@ -1,5 +1,62 @@
 use super::*;
 
+#[cfg(feature = "ui-smoke")]
+#[test]
+fn plugin_track_details_are_read_only_and_close_back_to_the_same_page() -> Result<()> {
+    let _clock = crate::test_ui::test_clock()?;
+    let ui = AppWindow::new()?;
+    let state = Rc::new(RefCell::new(UiState::new(
+        Queue::default(),
+        Default::default(),
+        vec![],
+    )));
+    let (jobs, incoming) = mpsc::channel();
+    let (player, commands) = mpsc::channel();
+    let generation = Arc::new(AtomicU64::new(8));
+    install(&ui, state.clone(), jobs.clone(), player, generation.clone());
+    for source in ["qishui", "qqmusic", "netease", "local"] {
+        let item = Item {
+            key: ResourceKey {
+                source: source.into(),
+                id: "song-7".into(),
+            },
+            kind: "track".into(),
+            title: "曲目详情".into(),
+            artist: "歌手".into(),
+            album: "专辑".into(),
+            duration_ms: 183_000,
+            unavailable: source == "qishui",
+            ..Default::default()
+        };
+        ui.set_import_status("旧的搜索提示".into());
+        state.borrow_mut().page_source = source.into();
+        state.borrow_mut().last = Request::new("playlist", json!({"id":"source-playlist"}));
+        state.borrow_mut().open_track_details(&ui, &jobs, item);
+        let details = ui.get_track_details();
+        assert_eq!(ui.get_import_step(), ImportStep::Details);
+        assert_eq!(details.title, "曲目详情");
+        assert_eq!(details.artist, "歌手");
+        assert_eq!(details.album, "专辑");
+        assert_eq!(details.duration, "03:03");
+        assert_eq!(details.resource_id, "song-7");
+        assert!(!details.can_change_source);
+        assert!(!ui.get_choosing_version());
+        assert!(ui.get_import_status().is_empty());
+        for action in ["search", "filter", "more", "preview", "choose"] {
+            ui.invoke_import_action(action.into(), 0);
+        }
+        assert!(incoming.try_recv().is_err());
+        assert!(commands.try_recv().is_err());
+        ui.invoke_import_action("close".into(), 0);
+        assert_eq!(ui.get_import_step(), ImportStep::Closed);
+        assert_eq!(state.borrow().page_source, source);
+        assert_eq!(state.borrow().last.args["id"], "source-playlist");
+        assert_eq!(generation.load(Ordering::Relaxed), 8);
+        assert!(incoming.try_recv().is_err());
+    }
+    Ok(())
+}
+
 #[test]
 fn accepts_plugin_ids_and_netease_playlist_links() {
     for value in [

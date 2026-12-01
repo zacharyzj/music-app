@@ -245,7 +245,7 @@ impl UiState {
                 };
                 Some(id.to_owned())
             }
-            LocalPlaylistKind::None => return,
+            LocalPlaylistKind::None => None,
         };
         self.import = Import {
             ticket: self.import.ticket.wrapping_add(1),
@@ -254,6 +254,7 @@ impl UiState {
             ..Default::default()
         };
         ui.set_import_busy(false);
+        ui.set_import_status("".into());
         ui.set_import_step(ImportStep::Details);
         self.show_track_details(ui, jobs);
     }
@@ -274,9 +275,12 @@ impl UiState {
             resource_id: t.key.id.as_str().into(),
             availability: available.into(),
             playable: !display.disabled,
+            can_change_source: ui.get_local_playlist(),
         });
         ui.set_import_query(format!("{} {}", t.title, t.artist).trim().into());
-        self.search_replacements(ui, jobs);
+        if ui.get_track_details().can_change_source {
+            self.search_replacements(ui, jobs);
+        }
     }
 
     fn start_matching(&mut self, ui: &AppWindow, jobs: &mpsc::Sender<Job>, generation: &AtomicU64) {
@@ -564,7 +568,11 @@ pub(super) fn install(
     ui.on_import_action(move |action, index| {
         let Some(ui) = weak.upgrade() else { return };
         let mut s = state.borrow_mut();
-        if ui.get_import_busy() {
+        if ui.get_import_busy()
+            || (ui.get_import_step() == ImportStep::Details
+                && !ui.get_track_details().can_change_source
+                && action != "close")
+        {
             return;
         }
         match (ui.get_import_step(), action.as_str()) {

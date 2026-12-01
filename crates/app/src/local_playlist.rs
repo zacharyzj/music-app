@@ -21,6 +21,19 @@ impl LocalPlaylist {
     }
 }
 
+pub(super) fn add_track(
+    jobs: &mpsc::Sender<Job>,
+    generation: &AtomicU64,
+    playlist: &Item,
+    track: &Item,
+) {
+    let mut args = json!({"id":playlist.key.id,"track":track.key.id,"source":track.key.source});
+    if track.key.source != "local" {
+        args["item"] = json!(track);
+    }
+    send(jobs, generation, "local", "addToPlaylist", args);
+}
+
 impl UiState {
     pub(super) fn source_name<'a>(&'a self, id: &'a str) -> &'a str {
         if id == "local" {
@@ -110,6 +123,67 @@ impl UiState {
 #[cfg(all(test, feature = "ui-smoke"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adding_tracks_preserves_sources_and_does_not_duplicate_or_change_other_playlists()
+    -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Library::open(dir.path())?;
+        let first = db.call(Request::new("createPlaylist", json!({"name":"原歌单"})))?;
+        let second = db.call(Request::new("createPlaylist", json!({"name":"目标歌单"})))?;
+        let playlist = Item {
+            key: ResourceKey {
+                source: "local".into(),
+                id: second.as_str().unwrap().into(),
+            },
+            ..Default::default()
+        };
+        let (jobs, incoming) = mpsc::channel();
+        let generation = AtomicU64::new(7);
+        for source in ["qishui", "qqmusic", "netease", "local"] {
+            let track = Item {
+                key: ResourceKey {
+                    source: source.into(),
+                    id: "same-id".into(),
+                },
+                kind: "track".into(),
+                title: format!("{source} 的歌曲"),
+                artist: "歌手".into(),
+                album: "专辑".into(),
+                unavailable: source == "qqmusic",
+                ..Default::default()
+            };
+            for expected_changed in [true, false] {
+                add_track(&jobs, &generation, &playlist, &track);
+                let job = incoming.try_recv()?;
+                assert_eq!(job.source, "local");
+                assert_eq!(job.generation, 7);
+                assert_eq!(db.call(job.request)?, expected_changed);
+            }
+        }
+        drop(db);
+        let mut db = Library::open(dir.path())?;
+        let saved: Page =
+            serde_json::from_value(db.call(Request::new("playlist", json!({"id":second})))?)?;
+        assert_eq!(
+            saved
+                .items
+                .iter()
+                .map(|t| t.key.source.as_str())
+                .collect::<Vec<_>>(),
+            ["qishui", "qqmusic", "netease", "local"]
+        );
+        for track in saved.items.iter().take(3) {
+            assert_eq!(track.title, format!("{} 的歌曲", track.key.source));
+            assert_eq!(track.artist, "歌手");
+            assert_eq!(track.album, "专辑");
+        }
+        assert!(saved.items[1].unavailable);
+        let untouched: Page =
+            serde_json::from_value(db.call(Request::new("playlist", json!({"id":first})))?)?;
+        assert!(untouched.items.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn filters_the_whole_playlist_and_preserves_row_identity() -> Result<()> {

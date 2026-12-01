@@ -5,13 +5,14 @@ export struct PluginRow { name: string, permissions: string, enabled: bool }
 export struct CatalogRow { title: string, description: string, permissions: string, action-label: string, can-install: bool }
 export struct DownloadRow { title:string, artist:string, status:string, fraction:float, active:bool, failed:bool }
 export struct CloudUploadRow { title:string, status:string, failed:bool }
+export struct LyricRow { text:string, translation:string }
 export struct Nav {title:string}
 export struct CardGroup {title:string,start:int,count:int,compact:bool}
 export enum PlayerMode { sequential, repeat-all, repeat-one, shuffle, heartbeat }
 export enum FavoriteState { no-track, unsupported, checking, retry, unliked, liked, adding, removing }
 export enum ImportStep { closed, form, confirm, matching, details }
 export enum LocalPlaylistKind { none, custom, favorites }
-struct TrackDetails { title: string, artist: string, album: string, cover: image, duration: string, source: string, resource-id: string, availability: string, playable: bool }
+struct TrackDetails { title: string, artist: string, album: string, cover: image, duration: string, source: string, resource-id: string, availability: string, playable: bool, can-change-source: bool }
 export struct ImportCandidate { resource: string, title: string, detail: string }
 struct VersionPreview { resource: string, loading: bool, error: string }
 struct ModeAppearance { name: string, icon: image }
@@ -205,6 +206,79 @@ export component PlayerTray inherits SystemTrayIcon {
     }
 }
 
+component LyricText inherits StyledText {
+    in property <string> line;
+    in property <string> highlighted;
+    in property <string> remaining;
+    in property <color> ink:Theme.muted;
+    in property <color> highlight:Theme.accent;
+    private property <string> tail:root.highlighted == "" ? root.line : root.remaining;
+    default-color:root.ink;
+    // Interpolated lyrics remain literal, including Markdown and HTML characters.
+    text:@markdown("<font color='\{root.highlight}'>\{root.highlighted}</font>\{root.tail}");
+}
+
+component MiniLyric inherits Rectangle {
+    in property <string> line;
+    in property <string> highlighted;
+    in property <string> remaining;
+    in property <color> ink;
+    in property <color> highlight;
+    in property <length> font-size;
+    min-width:0px;height:root.font-size * 1.5;clip:true;
+    full-width:=Text {text:root.line;font-size:root.font-size;font-weight:400;opacity:0;width:self.preferred-width;height:0px;}
+    sung-width:=Text {text:root.highlighted;font-size:root.font-size;font-weight:400;opacity:0;width:self.preferred-width;height:0px;}
+    LyricText {
+        line:root.line;highlighted:root.highlighted;remaining:root.remaining;
+        ink:root.ink;highlight:root.highlight;default-font-size:root.font-size;max-lines:1;
+        width:max(parent.width,full-width.preferred-width + 1px);height:parent.height;
+        x:-clamp(sung-width.preferred-width - parent.width * 0.65,0px,max(0px,self.width - parent.width));
+        vertical-alignment:center;
+    }
+}
+
+component LyricsView inherits Rectangle {
+    in property <[LyricRow]> rows;
+    in property <int> active-index:-1;
+    in property <string> highlighted;
+    in property <string> remaining;
+    in property <string> fallback;
+    private property <length> active-center;
+    function follow() {
+        if root.active-index >= 0 {
+            scroll.content-y = clamp(scroll.visible-height/2 - root.active-center,min(0px,scroll.visible-height - scroll.content-height),0px);
+        }
+    }
+    function focus-line(center:length) {root.active-center=center;root.follow();}
+    changed active-index => {if root.active-index < 0 {scroll.content-y=0px;}}
+    scroll:=ScrollView {
+        width:parent.width;height:parent.height;content-width:self.visible-width;
+        horizontal-scrollbar-policy:always-off;
+        changed visible-height => {root.follow();}
+        changed content-height => {root.follow();}
+        VerticalLayout {spacing:14px;padding-left:12px;padding-right:16px;
+            padding-top:root.rows.length > 0 ? scroll.visible-height/2 : 20px;
+            padding-bottom:root.rows.length > 0 ? scroll.visible-height/2 : 20px;
+            for line[i] in root.rows: Rectangle {
+                private property <bool> active:i == root.active-index;
+                height:max(60px,lyric-copy.preferred-height);
+                changed active => {if self.active {root.focus-line(self.y + self.height/2);}}
+                changed y => {if self.active {root.focus-line(self.y + self.height/2);}}
+                changed height => {if self.active {root.focus-line(self.y + self.height/2);}}
+                lyric-copy:=VerticalLayout {padding-top:12px;padding-bottom:12px;spacing:8px;
+                    LyricText {
+                        line:line.text;highlighted:i == root.active-index ? root.highlighted : "";
+                        remaining:i == root.active-index ? root.remaining : "";
+                        ink:i == root.active-index ? Theme.ink : Theme.muted;default-font-size:22px;
+                    }
+                    if line.translation != "": Text {text:line.translation;color:Theme.muted;font-size:14px;wrap:word-wrap;}
+                }
+            }
+            if root.rows.length == 0: Text {text:root.fallback == "" ? "让旋律先说话。" : root.fallback;color:Theme.muted;font-size:19px;wrap:word-wrap;}
+        }
+    }
+}
+
 export component MiniPlayer inherits Window {
     title:"Music Player · 迷你播放条";icon:@image-url("icons/app.svg");
     preferred-width:420px;min-width:260px;
@@ -217,11 +291,14 @@ export component MiniPlayer inherits Window {
     private property <color> bar-ink:root.embedded ? (root.taskbar-light ? #24202e : #f4f1fa) : Theme.ink;
     private property <color> bar-muted:root.embedded ? (root.taskbar-light ? #605a6b : #b7b3c4) : Theme.muted;
     private property <color> bar-button:root.embedded ? (root.taskbar-light ? #e3e0e8 : #25252f) : Theme.elevated;
+    private property <color> bar-accent:root.embedded ? (root.taskbar-light ? #7953ac : #d6b6fa) : Theme.accent;
     private property <bool> compact-bar:root.embedded || root.height < 60px;
     private property <length> control-height:root.compact-bar ? min(32px, root.height - 8px) : 44px;
     in property <string> song;
     in property <string> artist;
     in property <string> lyric;
+    in property <string> lyric-highlighted;
+    in property <string> lyric-remaining;
     in property <image> cover;
     in property <bool> playing;
     in property <bool> has-track;
@@ -258,8 +335,11 @@ export component MiniPlayer inherits Window {
                 VerticalLayout {spacing:root.compact-bar ? 0px : 4px;alignment:center;
                     Text {text:root.has-track ? root.song + (root.artist != "" ? " · " + root.artist : "") : "Music Player";
                         color:root.bar-muted;font-size:12px;overflow:elide;min-width:0px;}
-                    if root.height >= 40px: Text {text:root.lyric != "" ? root.lyric : root.has-track ? root.song : "播放音乐，留住此刻";
-                        color:root.bar-ink;font-size:root.compact-bar ? 12px : 14px;font-weight:600;overflow:elide;min-width:0px;}
+                    if root.height >= 40px: MiniLyric {
+                        line:root.lyric != "" ? root.lyric : root.has-track ? root.song : "播放音乐，留住此刻";
+                        highlighted:root.lyric-highlighted;remaining:root.lyric-remaining;
+                        ink:root.bar-ink;highlight:root.bar-accent;font-size:root.compact-bar ? 12px : 14px;
+                    }
                 }
                 TouchArea {double-clicked=>{root.action("restore");}}
             }
@@ -391,7 +471,7 @@ export component AppWindow inherits Window {
     in property <[string]> import-filter-sources;
     in-out property <int> import-filter-index;
     in property <TrackDetails> track-details;
-    out property <bool> choosing-version: root.import-step == ImportStep.matching || root.import-step == ImportStep.details;
+    out property <bool> choosing-version: root.import-step == ImportStep.matching || (root.import-step == ImportStep.details && root.track-details.can-change-source);
     in property <bool> import-more;
     callback import-action(string, int);
     in property <[Row]> queue;
@@ -434,6 +514,10 @@ export component AppWindow inherits Window {
     in property <string> lyric;
     in property <string> translated-lyric;
     in property <string> lyrics;
+    in property <[LyricRow]> lyric-rows;
+    in property <int> lyric-index:-1;
+    in property <string> lyric-highlighted;
+    in property <string> lyric-remaining;
     in property <string> account-name:"登录";
     in property <image> account-avatar;
     in property <bool> playing;
@@ -488,6 +572,7 @@ export component AppWindow inherits Window {
     callback page-link(int);
     callback page-tab(int);
     callback row-action(int,string);
+    callback row-playlist-add(int,int);
     callback queue-action(int,string);
     callback plugin-action(int,string);
     callback seek(float);
@@ -778,7 +863,17 @@ export component AppWindow inherits Window {
                         if !root.cards&&root.rows.length>0: VerticalLayout {spacing:6px;
                             HorizontalLayout {height:24px;padding-left:12px;padding-right:12px;spacing:root.compact ? 8px : 14px;if !root.phone: Text {text:"#";width:25px;color:Theme.muted;font-size:11px;}Text {text:"歌曲 / 歌手";min-width:0px;horizontal-stretch:1;color:Theme.muted;font-size:11px;}if !root.compact: Text {text:"专辑";width:130px;color:Theme.muted;font-size:11px;}if !root.phone: Text {text:"时长";width:48px;color:Theme.muted;font-size:11px;}Rectangle{width:root.actions-width;}}
                             ScrollView {VerticalLayout {spacing:4px;
-                                for row[i] in root.rows: Rectangle {height:66px;border-radius:10px;background:row-touch.has-hover ? Theme.elevated : i/2==floor(i/2) ? Theme.panel.with-alpha(0.45) : transparent;
+                                for row[i] in root.rows: ContextMenuArea {height:66px;enabled:row.kind == "track";
+                                    Rectangle {border-radius:10px;background:row-touch.has-hover ? Theme.elevated : i/2==floor(i/2) ? Theme.panel.with-alpha(0.45) : transparent;}
+                                    Menu {
+                                        MenuItem {title:"查看歌曲详情";activated=>{root.row-action(i,"details");}}
+                                        Menu {title:"加入本地歌单";
+                                            for p in max(0,root.playlist-names.length - 1): MenuItem {
+                                                title:root.playlist-names[p + 1];activated=>{root.row-playlist-add(i,p);}
+                                            }
+                                            if root.playlist-names.length <= 1: MenuItem {title:"请先在设置中创建本地歌单";enabled:false;}
+                                        }
+                                    }
                                     row-touch:=TouchArea {
                                         x:0px;y:0px;width:max(0px,parent.width - root.actions-width - 10px);height:parent.height;
                                         private property <bool> can-switch-source: root.local-playlist && row.kind == "track" && row.disabled;
@@ -869,7 +964,7 @@ export component AppWindow inherits Window {
                     }
                     if root.show-lyrics&&!root.show-settings&&!root.current-has-video: HorizontalLayout {spacing:root.compact ? 20px : 38px;
                         VerticalLayout {width:root.compact ? 140px : 240px;alignment:center;spacing:18px;Cover {source:root.now-cover;width:parent.width;height:self.width;border-radius:20px;}Text {text:root.now-title;color:Theme.ink;font-size:root.compact ? 16px : 20px;font-weight:600;wrap:word-wrap;}Text {text:root.now-artist;color:Theme.muted;wrap:word-wrap;}}
-                        VerticalLayout {spacing:20px;Text {text:root.lyric==""?"让旋律先说话。":root.lyric;color:Theme.accent;font-size:26px;font-weight:600;wrap:word-wrap;min-height:80px;vertical-alignment:center;}Text {text:root.translated-lyric;color:Theme.muted;wrap:word-wrap;}ScrollView {VerticalLayout {Text {text:root.lyrics;color:Theme.muted;font-size:17px;wrap:word-wrap;vertical-alignment:top;}}}}
+                        LyricsView {rows:root.lyric-rows;active-index:root.lyric-index;highlighted:root.lyric-highlighted;remaining:root.lyric-remaining;fallback:root.lyrics;}
                     }
                 }
 
@@ -1084,13 +1179,13 @@ export component AppWindow inherits Window {
         TouchArea {}
         Rectangle {
             width:min(parent.width - 32px, view.details ? 800px : 520px);
-            height:view.details ? min(parent.height - 32px, 640px) : min(parent.height - 32px, root.import-step == ImportStep.matching ? 500px : root.import-step == ImportStep.confirm ? 210px : 414px);
+            height:view.details ? min(parent.height - 32px, root.track-details.can-change-source ? 640px : 280px) : min(parent.height - 32px, root.import-step == ImportStep.matching ? 500px : root.import-step == ImportStep.confirm ? 210px : 414px);
             x:(parent.width - self.width)/2; y:(parent.height - self.height)/2;
             background:Theme.panel; border-radius:16px; border-width:1px; border-color:Theme.muted.with-alpha(0.25);
             VerticalLayout {padding:18px; spacing:9px;
                 HorizontalLayout {height:32px;
                     Text {text:view.details ? "歌曲详情" : root.import-step == ImportStep.matching ? "选择其他来源的版本" : root.import-step == ImportStep.confirm ? "歌单中有不可用歌曲" : "导入歌单";color:Theme.ink;font-size:20px;font-weight:600;vertical-alignment:center;horizontal-stretch:1;}
-                    ListIconButton {description:view.details ? "返回本地歌单" : "关闭导入窗口";icon:@image-url("icons/close.svg");enabled:!root.import-busy;clicked=>{root.import-action("close", 0);}}
+                    ListIconButton {description:view.details ? "关闭歌曲详情" : "关闭导入窗口";icon:@image-url("icons/close.svg");enabled:!root.import-busy;clicked=>{root.import-action("close", 0);}}
                 }
                 if root.import-step == ImportStep.form: ScrollView {HorizontalLayout {VerticalLayout {alignment:start;spacing:8px;
                     Text {text:"来源插件";color:Theme.muted;font-size:12px;}
@@ -1112,7 +1207,7 @@ export component AppWindow inherits Window {
                         Text {text:root.track-details.source + " · " + root.track-details.availability + " · ID " + root.track-details.resource-id;color:Theme.muted;font-size:12px;overflow:elide;}
                     }
                 }
-                if view.details: HorizontalLayout {height:34px;spacing:12px;
+                if view.details && root.track-details.can-change-source: HorizontalLayout {height:34px;spacing:12px;
                     Text {text:"播放来源";color:Theme.ink;vertical-alignment:center;}
                     ComboBox {width:190px;accessible-label:"切换这首歌的播放来源";model:root.import-filter-sources;current-index<=>root.import-filter-index;enabled:!root.import-busy && root.import-filter-sources.length > 1;selected(v)=>{root.import-action("filter",self.current-index);}}
                     Rectangle {horizontal-stretch:1;}
@@ -1149,13 +1244,13 @@ export component AppWindow inherits Window {
                     }
                     if root.import-more: ActionButton {text:"更多结果 / 重试";enabled:!root.import-busy;clicked=>{root.import-action("more", 0);}}
                 }}
-                if root.import-step == ImportStep.confirm: Rectangle {vertical-stretch:1;}
+                if root.import-step == ImportStep.confirm || (view.details && !root.track-details.can-change-source): Rectangle {vertical-stretch:1;}
                 HorizontalLayout {alignment:end;spacing:8px;
                     if root.import-step == ImportStep.form: ActionButton {text:"导入";primary:true;enabled:!root.import-busy && root.import-sources.length > 0 && root.import-id != "";clicked=>{root.import-action("submit", 0);}}
                     if root.import-step == ImportStep.confirm: ActionButton {text:"保留原曲并完成";clicked=>{root.import-action("close", 0);}}
                     if root.import-step == ImportStep.confirm: ActionButton {text:"查询其他来源";primary:true;clicked=>{root.import-action("match", 0);}}
                     if root.import-step == ImportStep.matching: ActionButton {text:"跳过这首";enabled:!root.import-busy;clicked=>{root.import-action("skip", 0);}}
-                    if root.import-step == ImportStep.matching || view.details: ActionButton {text:view.details ? "返回歌单" : "完成";enabled:!root.import-busy;clicked=>{root.import-action("close", 0);}}
+                    if root.import-step == ImportStep.matching || view.details: ActionButton {text:view.details ? "返回列表" : "完成";enabled:!root.import-busy;clicked=>{root.import-action("close", 0);}}
                 }
             }
         }
