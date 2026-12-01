@@ -3100,7 +3100,7 @@ dependencies = [
 
 [[package]]
 name = "music-app"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3132,7 +3132,7 @@ dependencies = [
 
 [[package]]
 name = "music-core"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "serde",
  "serde_json",
@@ -3140,7 +3140,7 @@ dependencies = [
 
 [[package]]
 name = "music-library"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "anyhow",
  "lofty",
@@ -3156,7 +3156,7 @@ dependencies = [
 
 [[package]]
 name = "music-player"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "anyhow",
  "directories",
@@ -3173,7 +3173,7 @@ dependencies = [
 
 [[package]]
 name = "music-plugin-host"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -3198,7 +3198,7 @@ dependencies = [
 
 [[package]]
 name = "music-plugin-sdk"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "music-core",
  "serde_json",
@@ -3303,7 +3303,7 @@ dependencies = [
 
 [[package]]
 name = "netease"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "aes",
  "ecb",
@@ -7034,7 +7034,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "anyhow",
  "music-core",

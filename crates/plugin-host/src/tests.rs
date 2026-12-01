@@ -571,7 +571,9 @@ fn netease_download_checks_the_account_and_download_grant() {
         host.fixture = Some(json!({"song/enhance/download/url/v1":{"responses":[
             {"code":200,"data":{"id":7,"code":403,"url":"https://m1.music.126.net/denied.mp3"}},
             {"code":200,"data":{"id":7,"code":200,"url":"https://m1.music.126.net/trial.mp3","freeTrialInfo":{"start":0,"end":30}}},
-            {"code":200,"data":{"id":7,"code":200,"url":"http://m1.music.126.net/complete.flac","size":1042}}
+            {"code":200,"data":{"id":7,"code":200,"url":"http://m1.music.126.net/complete.flac","size":1042}},
+            {"code":200,"data":{"id":7,"code":200,"url":"https://m1.music.126.net/hires.flac","level":"hires"}},
+            {"code":200,"data":{"id":7,"code":200,"url":"https://m1.music.126.net/standard.mp3","level":"standard"}}
         ]}}));
     }
     for _ in 0..2 {
@@ -585,6 +587,22 @@ fn netease_download_checks_the_account_and_download_grant() {
     assert_eq!(
         s.call(request()).unwrap(),
         json!({"url":"https://m1.music.126.net/complete.flac","size":1042})
+    );
+    s.host
+        .borrow_mut()
+        .storage
+        .set("quality", json!("standard"))
+        .unwrap();
+    let hires = || Request::new("download", json!({"id":"7","quality":"hires"}));
+    assert_eq!(
+        s.call(hires()).unwrap()["url"],
+        "https://m1.music.126.net/hires.flac"
+    );
+    assert!(
+        s.call(hires())
+            .unwrap_err()
+            .to_string()
+            .contains("下载权限")
     );
 }
 

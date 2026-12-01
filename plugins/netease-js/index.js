@@ -399,12 +399,13 @@ export async function browse({ page = "" }) {
   };
 }
 
+const audioLevels = { hires: "hires", lossless: "lossless", high: "exhigh", standard: "standard" };
+
 function qualityLevels(quality) {
-  const levels = { hires: "hires", lossless: "lossless", high: "exhigh", standard: "standard" };
-  const order = Object.keys(levels);
+  const order = Object.keys(audioLevels);
   const setting = typeof host.setting === "function" ? host.setting("quality") : "";
   const selected = order.includes(setting) ? setting : order.includes(quality) ? quality : "high";
-  return order.slice(order.indexOf(selected)).map(candidate => levels[candidate]);
+  return order.slice(order.indexOf(selected)).map(candidate => audioLevels[candidate]);
 }
 
 export async function stream({ id: value, quality = "high" }) {
@@ -427,14 +428,16 @@ export async function stream({ id: value, quality = "high" }) {
   fail("unavailable", hasSession() ? "此歌曲需要会员、单独购买，或当前地区无版权；不会以试听片段代替完整歌曲" : "此歌曲需要登录或相应会员权限，请先扫码登录网易云音乐");
 }
 
-export async function download({ id: value, quality = "high" }) {
+export async function download({ id: value, quality }) {
   requireAccount();
   const songId = id(value);
-  const [level] = qualityLevels(quality);
+  const level = quality == null ? qualityLevels("high")[0] :
+    Object.hasOwn(audioLevels, quality) ? audioLevels[quality] : fail("invalid", "不支持所选下载音质");
   const j = await api("/api/song/enhance/download/url/v1", { id: songId, level, immerseType: "c51" });
   const file = Array.isArray(j.data) ? j.data[0] : j.data;
   if (!file?.url || (file.code != null && Number(file.code) !== 200) ||
       (file.id != null && String(file.id) !== String(songId)) ||
+      (quality != null && file.level && file.level !== level) ||
       (file.freeTrialInfo && file.freeTrialInfo !== "null") || !/^https?:\/\//i.test(file.url)) {
     fail("unavailable", "当前网易云账号没有这首歌所选音质的完整下载权限");
   }

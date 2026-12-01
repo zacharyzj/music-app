@@ -78,6 +78,7 @@ struct UiState {
     page_source: String,
     online: Option<search::Search>,
     downloads: download::Downloads,
+    download_selection: Option<download::Selection>,
     sources: Vec<String>,
     plugins: Vec<(Manifest, bool)>,
     catalog: Vec<catalog::Entry>,
@@ -138,6 +139,7 @@ impl UiState {
             page_source: "local".into(),
             online: None,
             downloads,
+            download_selection: None,
             sources: vec!["local".into()],
             plugins,
             catalog: Vec::new(),
@@ -1085,11 +1087,10 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                         && item.downloadable != Some(false)
                         && has_capability(&s.plugins, &item.key.source, "download") =>
                 {
-                    let message = format!("《{}》已加入下载队列", item.title);
-                    if s.downloads.enqueue(item) {
-                        ui.invoke_notify_row(message.into());
-                        s.schedule_downloads(&ui, &job, &genr);
-                    }
+                    s.choose_download_quality(&ui, &job, &genr, item);
+                }
+                "open-track-folder" if item.kind == "track" && item.key.source == "local" => {
+                    send(&job, &genr, "local", "openTrackFolder", json!({"id":item.key.id}));
                 }
                 "details" if item.kind == "track" => {
                     s.open_track_details(&ui, &job, item);
@@ -1182,6 +1183,7 @@ pub fn run_at(root: PathBuf) -> Result<()> {
             local_playlist::add_track(&job, &genr, target, item);
         }
     });
+    local_playlist::install_context_actions(&ui, state.clone(), tx.clone(), generation.clone());
     let weak = ui.as_weak();
     let st = state.clone();
     let job = tx.clone();
@@ -1245,7 +1247,8 @@ pub fn run_at(root: PathBuf) -> Result<()> {
         match action.as_str() {
             "retry" if matches!(entry.phase, download::Phase::Failed(_)) => {
                 let item = entry.item.clone();
-                s.downloads.enqueue(item);
+                let quality = entry.quality;
+                s.downloads.enqueue(item, quality);
             }
             "remove" if !matches!(entry.phase, download::Phase::Active { .. }) => {
                 s.downloads.0.remove(index);
@@ -1253,6 +1256,27 @@ pub fn run_at(root: PathBuf) -> Result<()> {
             _ => return,
         }
         s.schedule_downloads(&ui, &jobs, &genr);
+    });
+    let weak = ui.as_weak();
+    let st = state.clone();
+    let jobs = tx.clone();
+    let genr = generation.clone();
+    ui.on_download_quality_chosen(move |index| {
+        let Some(ui) = weak.upgrade() else {
+            return;
+        };
+        let mut s = st.borrow_mut();
+        let Some(selection) = s.download_selection.take() else {
+            return;
+        };
+        ui.set_show_download_quality(false);
+        if index == 0 {
+            s.enqueue_download(&ui, &jobs, &genr, selection.item, None);
+        } else if index > 0
+            && let Some(&quality) = selection.qualities.get(index as usize - 1)
+        {
+            s.enqueue_download(&ui, &jobs, &genr, selection.item, Some(quality));
+        }
     });
     let weak = ui.as_weak();
     let st = state.clone();
@@ -1865,6 +1889,8 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                             "scan",
                             "createPlaylist",
                             "local-playlists",
+                            "openPlaylistFolder",
+                            "openTrackFolder",
                         ]
                         .contains(&reply.op.as_str())
                 {
@@ -1872,6 +1898,31 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                 }
                 if matches!(reply.op.as_str(), "addToPlaylist" | "removeFromPlaylist") {
                     s.finish_playlist_edit(&ui, reply);
+                    continue;
+                }
+                if matches!(reply.op.as_str(), "openPlaylistFolder" | "openTrackFolder") {
+                    if let Err(e) = reply.value {
+                        ui.invoke_notify_row(format!("打开文件夹失败 · {e}").into());
+                    }
+                    continue;
+                }
+                if reply.op == "createPlaylist" && reply.args.get("track").is_some() {
+                    let message = match reply.value {
+                        Ok(_) => {
+                            send(&job, &genr, "local", "local-playlists", json!({}));
+                            if s.page_source == "local" && (s.last.op == "playlists"
+                                || (s.last.op == "search" && s.last.args["kind"] == "playlist")) {
+                                let mut args = s.last.args.clone();
+                                args["offset"] = json!(0);
+                                send(&job, &genr, "local", &s.last.op, args);
+                            }
+                            let title = reply.args["title"].as_str().unwrap_or_default();
+                            let name = reply.args["name"].as_str().unwrap_or_default();
+                            format!("《{title}》已加入新歌单「{name}」")
+                        }
+                        Err(e) => format!("创建歌单并加入歌曲失败 · {e}"),
+                    };
+                    ui.invoke_notify_row(message.into());
                     continue;
                 }
                 if reply.op == "saveAlbum" {
@@ -2167,12 +2218,17 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                         }
                         "local-playlists" => {
                             if let Ok(p) = serde_json::from_value::<Page>(v) {
+                                let selected = ui.get_playlist_index().checked_sub(1)
+                                    .and_then(|i| s.playlists.get(i as usize))
+                                    .map(|playlist| playlist.key.clone());
                                 s.playlists = p.items;
                                 ui.set_playlist_names(ModelRc::new(VecModel::from(
                                     std::iter::once("加入播放队列".into())
                                         .chain(s.playlists.iter().map(|p| p.title.clone().into()))
                                         .collect::<Vec<_>>(),
                                 )));
+                                ui.set_playlist_index(selected.as_ref().and_then(|key| s.playlists.iter()
+                                    .position(|p| &p.key == key)).map_or(0, |i| i as i32 + 1));
                             }
                         }
                         "createPlaylist" => {
@@ -2339,6 +2395,9 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                     if let Some(ui) = window.upgrade() {
                         for i in indices {
                             ui.invoke_row_action(i, "download".into());
+                            if ui.get_show_download_quality() {
+                                ui.invoke_download_quality_chosen(0);
+                            }
                         }
                     }
                 });

@@ -1,6 +1,6 @@
 use super::{AppWindow, DownloadRow, Job, Reply, UiState, send};
 use anyhow::{Context, Result, ensure};
-use music_core::{Item, ResourceKey};
+use music_core::{DownloadQuality, Item, ResourceKey};
 use music_library::Library;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -27,6 +27,22 @@ pub(super) enum Phase {
 pub(super) struct Entry {
     pub item: Item,
     pub phase: Phase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<DownloadQuality>,
+}
+
+pub(super) struct Selection {
+    pub item: Item,
+    pub qualities: Vec<DownloadQuality>,
+}
+
+fn quality_label(quality: DownloadQuality) -> &'static str {
+    match quality {
+        DownloadQuality::Standard => "标准",
+        DownloadQuality::High => "高音质",
+        DownloadQuality::Lossless => "无损",
+        DownloadQuality::Hires => "Hi-Res",
+    }
 }
 
 #[derive(Default)]
@@ -60,7 +76,7 @@ impl Downloads {
         self.0.iter().position(|entry| entry.item.key == *key)
     }
 
-    pub fn enqueue(&mut self, mut item: Item) -> bool {
+    pub fn enqueue(&mut self, mut item: Item, quality: Option<DownloadQuality>) -> bool {
         if let Some(i) = self.index(&item.key) {
             if !matches!(self.0[i].phase, Phase::Failed(_)) {
                 return false;
@@ -71,11 +87,12 @@ impl Downloads {
         self.0.push(Entry {
             item,
             phase: Phase::Queued,
+            quality,
         });
         true
     }
 
-    pub fn next(&mut self) -> Option<Item> {
+    pub fn next(&mut self) -> Option<&Entry> {
         if self
             .0
             .iter()
@@ -91,7 +108,7 @@ impl Downloads {
             bytes: 0,
             total: None,
         };
-        Some(entry.item.clone())
+        Some(entry)
     }
 
     pub fn finish(&mut self, key: &ResourceKey, error: Option<String>) -> bool {
@@ -123,7 +140,13 @@ impl Entry {
         }
         let mut row = DownloadRow {
             title: self.item.title.as_str().into(),
-            artist: self.item.artist.as_str().into(),
+            artist: match self.quality {
+                Some(quality) if self.item.artist.is_empty() => quality_label(quality).into(),
+                Some(quality) => {
+                    format!("{} · {}", self.item.artist, quality_label(quality)).into()
+                }
+                None => self.item.artist.as_str().into(),
+            },
             ..Default::default()
         };
         let status = match &self.phase {
@@ -156,6 +179,65 @@ impl Entry {
 }
 
 impl UiState {
+    pub(super) fn choose_download_quality(
+        &mut self,
+        ui: &AppWindow,
+        jobs: &mpsc::Sender<Job>,
+        generation: &AtomicU64,
+        item: Item,
+    ) {
+        let qualities = self
+            .plugins
+            .iter()
+            .find(|(m, enabled)| *enabled && m.id == item.key.source)
+            .map(|(m, _)| m.download_qualities.as_slice())
+            .unwrap_or_default();
+        if qualities.is_empty() {
+            self.enqueue_download(ui, jobs, generation, item, None);
+            return;
+        }
+        let previous = self
+            .downloads
+            .index(&item.key)
+            .and_then(|i| self.downloads.0[i].quality);
+        ui.set_download_quality_options(ModelRc::new(VecModel::from(
+            std::iter::once("默认音质".into())
+                .chain(
+                    qualities
+                        .iter()
+                        .map(|&quality| quality_label(quality).into()),
+                )
+                .collect::<Vec<_>>(),
+        )));
+        ui.set_download_quality_index(
+            qualities
+                .iter()
+                .position(|&quality| Some(quality) == previous)
+                .map_or(0, |i| i as i32 + 1),
+        );
+        ui.set_download_title(item.title.as_str().into());
+        self.download_selection = Some(Selection {
+            item,
+            qualities: qualities.to_vec(),
+        });
+        ui.set_show_download_quality(true);
+    }
+
+    pub(super) fn enqueue_download(
+        &mut self,
+        ui: &AppWindow,
+        jobs: &mpsc::Sender<Job>,
+        generation: &AtomicU64,
+        item: Item,
+        quality: Option<DownloadQuality>,
+    ) {
+        let message = format!("《{}》已加入下载队列", item.title);
+        if self.downloads.enqueue(item, quality) {
+            ui.invoke_notify_row(message.into());
+            self.schedule_downloads(ui, jobs, generation);
+        }
+    }
+
     pub(super) fn schedule_downloads(
         &mut self,
         ui: &AppWindow,
@@ -169,13 +251,13 @@ impl UiState {
             "persist-downloads",
             self.downloads.snapshot(),
         );
-        if let Some(item) = self.downloads.next() {
+        if let Some(entry) = self.downloads.next() {
             send(
                 jobs,
                 generation,
-                &item.key.source,
+                &entry.item.key.source,
                 "download",
-                json!({"track":item}),
+                json!({"track":entry.item,"quality":entry.quality}),
             );
         }
         ui.set_download_pending(
@@ -209,6 +291,8 @@ impl UiState {
 #[derive(Serialize, Deserialize)]
 pub struct Transfer {
     pub item: Item,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<DownloadQuality>,
     pub url: String,
     pub domains: Vec<String>,
     pub size: Option<u64>,
@@ -236,7 +320,9 @@ pub(super) fn worker(
                 let indexed = library
                     .lock()
                     .map_err(|_| anyhow::anyhow!("音乐库不可用"))
-                    .and_then(|mut db| db.index_download(&path, job.item.clone()));
+                    .and_then(|mut db| {
+                        db.index_download_with_quality(&path, job.item.clone(), job.quality)
+                    });
                 if let Err(e) = indexed {
                     fs::remove_file(&path)?;
                     if !job.attribution.is_empty() {
@@ -424,6 +510,7 @@ mod tests {
                 ..Item::default()
             },
             domains: vec!["incompetech.com".into()],
+            quality: None,
             url: "https://example.invalid/sample".into(),
             size: None,
             attribution: "Sample by A".into(),
@@ -437,22 +524,26 @@ mod tests {
         a.cover = "https://audio.example/signed".into();
         let mut b = a.clone();
         b.key.source = "other".into();
-        assert!(q.enqueue(a.clone()));
-        assert!(!q.enqueue(a.clone()));
-        assert!(q.enqueue(b.clone()));
-        assert_eq!(q.next().unwrap().key, a.key);
+        assert!(q.enqueue(a.clone(), Some(DownloadQuality::Lossless)));
+        assert!(!q.enqueue(a.clone(), None));
+        assert!(q.enqueue(b.clone(), None));
+        assert_eq!(q.next().unwrap().item.key, a.key);
         assert!(q.next().is_none());
         assert!(!q.finish(&b.key, None));
         let snapshot = q.snapshot();
         assert!(!snapshot.to_string().contains("signed"));
         let mut q = Downloads::restore(snapshot);
-        assert_eq!(q.next().unwrap().key, a.key);
+        let next = q.next().unwrap();
+        assert_eq!(next.item.key, a.key);
+        assert_eq!(next.quality, Some(DownloadQuality::Lossless));
         assert!(q.finish(&a.key, Some("offline".into())));
-        assert_eq!(q.next().unwrap().key, b.key);
-        assert!(q.enqueue(a.clone()));
-        assert!(!q.enqueue(a.clone()));
+        let next = q.next().unwrap();
+        assert_eq!(next.item.key, b.key);
+        assert_eq!(next.quality, None);
+        assert!(q.enqueue(a.clone(), Some(DownloadQuality::High)));
+        assert!(!q.enqueue(a.clone(), None));
         assert!(q.finish(&b.key, None));
-        assert_eq!(q.next().unwrap().key, a.key);
+        assert_eq!(q.next().unwrap().quality, Some(DownloadQuality::High));
         assert!(q.finish(&a.key, None));
         assert!(q.next().is_none());
         assert_eq!(q.snapshot(), json!([]));

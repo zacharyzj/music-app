@@ -1,5 +1,5 @@
 use anyhow::{Result, ensure};
-use music_core::{LoginMethod, Manifest, Navigation, Setting};
+use music_core::{DownloadQuality, LoginMethod, Manifest, Navigation, Setting};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -147,6 +147,14 @@ impl Package {
                     && method_ids.insert(m.id.clone())),
             "插件登录方式无效"
         );
+        let mut download_qualities = Vec::new();
+        for value in raw["downloadQualities"].as_array().into_iter().flatten() {
+            if let Ok(quality) = serde_json::from_value::<DownloadQuality>(value.clone())
+                && !download_qualities.contains(&quality)
+            {
+                download_qualities.push(quality);
+            }
+        }
         let manifest = Manifest {
             id: id.into(),
             name: raw["name"].as_str().unwrap_or(id).into(),
@@ -169,6 +177,7 @@ impl Package {
                 caps
             },
             search_page_size: serde_json::from_value(raw["searchPageSize"].clone())?,
+            download_qualities,
             network,
             media,
             navigation,

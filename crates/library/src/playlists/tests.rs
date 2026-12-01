@@ -14,6 +14,36 @@ fn track(source: &str, id: &str, unavailable: bool) -> Item {
 }
 
 #[test]
+fn creating_a_playlist_with_a_track_commits_both_or_neither() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut db = Library::open(tmp.path())?;
+    let plugin = track("netease", "7", true);
+    let args = json!({"name":" 新歌单 ", "source":"netease", "track":"7", "item":plugin});
+    db.db.execute_batch("CREATE TRIGGER fail_playlist_update BEFORE UPDATE ON playlists BEGIN SELECT RAISE(ABORT,'write failed'); END;")?;
+    assert!(
+        db.call(Request::new("createPlaylist", args.clone()))
+            .is_err()
+    );
+    assert!(db.playlist_choices()?.is_empty());
+    db.db.execute_batch("DROP TRIGGER fail_playlist_update")?;
+    let id = db.call(Request::new("createPlaylist", args))?;
+    let (name, items) = db.playlist_items(id.as_str().unwrap())?;
+    assert_eq!(name, "新歌单");
+    assert_eq!(items[0].key, plugin.key);
+    assert_eq!(items[0].title, plugin.title);
+    assert!(items[0].unavailable);
+
+    let id = db.call(Request::new(
+        "createPlaylist",
+        json!({"name":"本地", "track":"7"}),
+    ))?;
+    let (_, items) = db.playlist_items(id.as_str().unwrap())?;
+    assert_eq!(items[0].key.source, "local");
+    assert_eq!(items[0].key.id, "7");
+    Ok(())
+}
+
+#[test]
 fn local_favorites_filter_all_tracks_and_change_only_the_saved_favorite() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let mut db = Library::open(tmp.path())?;

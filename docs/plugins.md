@@ -84,6 +84,8 @@ API 请求必须为清单允许的 HTTPS 域名；支持精确域名和 `*.examp
 
 插件在 `plugin.json` 的 `capabilities` 数组中声明 `download`，并通过 `permissions.media` 指定音频域名。插件导出 `download({ id })`，成功时返回 `{ url, size?, attribution? }`，失败时抛出可显示的错误。宿主只向此接口请求下载地址，校验 HTTPS 地址、重定向域名、文件长度和音频格式，再保存并索引文件。`attribution` 会随歌曲保存为 UTF-8 文本。
 
+支持选择下载音质的插件可在 `plugin.json` 中声明 `downloadQualities`，可用值为 `standard`、`high`、`lossless` 和 `hires`。宿主调用 `download({ id, quality })` 时会传入用户所选的值。插件应按该值获取完整下载，无可用授权时返回错误。使用默认音质、早期下载队列或为云盘上传获取音频时，宿主省略 `quality`。
+
 `anonymous` 表示该源无需登录。`tracksOnly` 表示本地搜索只在歌曲类型回退到该源。插件可在曲目中返回 `license`，在歌曲行显示许可名称。`searchAliases` 可携带歌名或歌手的其他写法，下载入库后支持按这些写法搜索。
 
 插件清单可声明 `searchPageSize` 为正整数，默认 50。宿主按每个源自己的页长推进搜索偏移。哔哩哔哩使用 20。只读源可声明 `readOnly` 隐藏收藏操作，同时保留账号登录。

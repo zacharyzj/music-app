@@ -1,6 +1,6 @@
 use super::{Job, Reply, download, plugin_list};
 use anyhow::{Context, Result, anyhow, ensure};
-use music_core::{Item, MusicSource, Page, Request};
+use music_core::{DownloadQuality, Item, MusicSource, Page, Request};
 use music_library::Library;
 use music_plugin_host::{Runtime, manifest};
 use serde_json::{Value, json};
@@ -113,11 +113,30 @@ impl Workers {
         let op = request.op.as_str();
         let args = &request.args;
         let root = &self.root;
+        if op == "openPlaylistFolder" {
+            super::local_playlist::open_folder(root)?;
+            return Ok(Value::Null);
+        }
+        if op == "openTrackFolder" {
+            let id = args["id"].as_str().context("缺少本地歌曲编号")?;
+            let folder = {
+                let db = self.library.lock().map_err(|_| anyhow!("音乐库不可用"))?;
+                super::local_playlist::track_folder(&db, id)?
+            };
+            super::local_playlist::open_folder(&folder)?;
+            return Ok(Value::Null);
+        }
         let data = root.join("plugin-data");
         if matches!(op, "remove" | "toggle") {
             retire(plugins, args["id"].as_str().unwrap_or(""));
         }
         let mut db = self.library.lock().map_err(|_| anyhow!("音乐库不可用"))?;
+        if op == "local-playlists" {
+            return Ok(json!(Page {
+                items: db.playlist_choices()?,
+                ..Default::default()
+            }));
+        }
         if op == "import-targets" {
             return Ok(json!(db.playlist_choices()?));
         }
@@ -221,7 +240,6 @@ impl Workers {
 
         db.call(Request::new(
             match op {
-                "local-playlists" => "playlists",
                 "resolve" => "stream",
                 other => other,
             },
@@ -278,13 +296,14 @@ impl Workers {
         let package = self.root.join("plugins").join(format!("{source}.ypm.zip"));
         if matches!(op, "download" | "cloud-download") {
             let item: Item = serde_json::from_value(args["track"].clone())?;
+            let quality: Option<DownloadQuality> = serde_json::from_value(args["quality"].clone())?;
             anyhow::ensure!(
                 item.key.source == source
                     && item.kind == "track"
                     && item.downloadable != Some(false),
                 "无效的下载曲目"
             );
-            if let Some(path) = db.downloaded_path(&item.key) {
+            if let Some(path) = db.downloaded_path_with_quality(&item.key, quality) {
                 return Ok(json!(path));
             }
             drop(db);
@@ -296,13 +315,22 @@ impl Workers {
                     && !m.media.is_empty(),
                 "请更新音乐源插件以启用下载"
             );
+            let mut download_args = json!({"id":item.key.id});
+            if let Some(quality) = quality {
+                ensure!(
+                    m.download_qualities.contains(&quality),
+                    "当前音乐源不支持所选下载音质"
+                );
+                download_args["quality"] = json!(quality);
+            }
             let file = rt.call(
                 &bytes,
                 &self.root.join("plugin-data"),
-                Request::new("download", json!({"id":item.key.id})),
+                Request::new("download", download_args),
             )?;
             let transfer = download::Transfer {
                 item,
+                quality,
                 domains: m.media,
                 url: file["url"].as_str().unwrap_or_default().into(),
                 size: file["size"].as_u64().filter(|n| *n > 0),
@@ -495,6 +523,11 @@ mod tests {
         )
         .unwrap();
         let id = db.tracks().unwrap()[0].key.id.clone();
+        assert_eq!(
+            super::super::local_playlist::track_folder(&db, &id).unwrap(),
+            folder.canonicalize().unwrap()
+        );
+        assert!(super::super::local_playlist::track_folder(&db, "missing").is_err());
         let (out, replies) = mpsc::channel();
         let (tx, jobs) = mpsc::channel();
         let (download_tx, _) = mpsc::channel();
@@ -524,5 +557,75 @@ mod tests {
             replies.recv_timeout(std::time::Duration::from_secs(2)),
             Err(mpsc::RecvTimeoutError::Disconnected)
         ));
+    }
+
+    #[test]
+    fn selected_download_quality_reaches_the_plugin_and_avoids_an_unqualified_cache_hit()
+    -> Result<()> {
+        keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("source");
+        let plugins = dir.path().join("plugins");
+        std::fs::create_dir(&source)?;
+        std::fs::create_dir(&plugins)?;
+        std::fs::write(
+            source.join("plugin.json"),
+            json!({
+                "id":"fixture","name":"fixture","version":"1","main":"index.js",
+                "capabilities":["download"],"downloadQualities":["lossless"],
+                "permissions":{"media":["media.example"]}
+            })
+            .to_string(),
+        )?;
+        std::fs::write(
+            source.join("index.js"),
+            r#"export function download({id, quality}) { return { url: `https://media.example/${id}/${quality}` }; }"#,
+        )?;
+        std::fs::write(
+            plugins.join("fixture.ypm.zip"),
+            music_plugin_host::bundle(&source)?,
+        )?;
+        let item = Item {
+            key: ResourceKey {
+                source: "fixture".into(),
+                id: "one".into(),
+            },
+            kind: "track".into(),
+            ..Default::default()
+        };
+        let mut db = Library::open(dir.path())?;
+        let downloads = dir.path().join("downloads");
+        std::fs::create_dir(&downloads)?;
+        let previous = downloads.join("old.mp3");
+        std::fs::write(&previous, b"fixture")?;
+        db.index_download(&previous, item.clone())?;
+        let (download_tx, transfers) = mpsc::channel();
+        let workers = Workers {
+            root: dir.path().into(),
+            library: Arc::new(Mutex::new(db)),
+            out: mpsc::channel().0,
+            cloud_reply: mpsc::channel().0,
+            download_tx,
+            generation: Arc::new(AtomicU64::new(0)),
+        };
+        let rt = Runtime::new();
+        let request = || Request::new("download", json!({"track":item,"quality":"lossless"}));
+        assert_eq!(workers.plugin(&rt, "fixture", &request())?, Value::Null);
+        let transfer = transfers.try_recv()?;
+        assert_eq!(transfer.quality, Some(DownloadQuality::Lossless));
+        assert_eq!(transfer.url, "https://media.example/one/lossless");
+        let path = downloads.join("one.flac");
+        std::fs::write(&path, b"fixture")?;
+        workers
+            .library
+            .lock()
+            .unwrap()
+            .index_download_with_quality(&path, transfer.item, transfer.quality)?;
+        assert_eq!(
+            workers.plugin(&rt, "fixture", &request())?,
+            json!(path.canonicalize()?)
+        );
+        assert!(transfers.try_recv().is_err());
+        Ok(())
     }
 }

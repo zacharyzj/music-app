@@ -1,4 +1,5 @@
 use super::*;
+use anyhow::Context;
 
 #[derive(PartialEq)]
 enum SourceFilter {
@@ -27,11 +28,126 @@ pub(super) fn add_track(
     playlist: &Item,
     track: &Item,
 ) {
-    let mut args = json!({"id":playlist.key.id,"track":track.key.id,"source":track.key.source});
+    let mut args = track_args(track);
+    args["id"] = json!(playlist.key.id);
+    send(jobs, generation, "local", "addToPlaylist", args);
+}
+
+fn track_args(track: &Item) -> Value {
+    let mut args = json!({"track":track.key.id,"source":track.key.source});
     if track.key.source != "local" {
         args["item"] = json!(track);
     }
-    send(jobs, generation, "local", "addToPlaylist", args);
+    args
+}
+
+pub(super) fn install_context_actions(
+    ui: &AppWindow,
+    state: Rc<RefCell<UiState>>,
+    jobs: mpsc::Sender<Job>,
+    generation: Arc<AtomicU64>,
+) {
+    let pending_track = Rc::new(RefCell::new(None));
+    let track = pending_track.clone();
+    let weak = ui.as_weak();
+    ui.on_row_playlist_create(move |row| {
+        let item = state
+            .borrow()
+            .items
+            .get(row as usize)
+            .filter(|item| item.kind == "track")
+            .cloned();
+        if let (Some(ui), Some(item)) = (weak.upgrade(), item) {
+            *track.borrow_mut() = Some(item);
+            ui.set_show_playlist_create(true);
+        }
+    });
+    let track = pending_track.clone();
+    ui.on_cancel_playlist_create(move || {
+        track.borrow_mut().take();
+    });
+    let job = jobs.clone();
+    let genr = generation.clone();
+    ui.on_playlist_create_and_add(move |name| {
+        let name = name.trim();
+        if name.is_empty() {
+            return false;
+        }
+        let Some(track) = pending_track.borrow_mut().take() else {
+            return false;
+        };
+        let mut args = track_args(&track);
+        args["name"] = json!(name);
+        args["title"] = json!(track.title);
+        send(&job, &genr, "local", "createPlaylist", args);
+        true
+    });
+    ui.on_open_playlist_folder(move || {
+        send(&jobs, &generation, "local", "openPlaylistFolder", json!({}))
+    });
+}
+
+pub(super) fn open_folder(path: &Path) -> Result<()> {
+    let path = std::path::absolute(path)?;
+    anyhow::ensure!(path.is_dir(), "文件夹不存在");
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use std::ptr::null;
+        use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+
+        // Indexed downloads use canonical paths. Explorer also accepts their ordinary forms.
+        let shell_path = path.to_str().and_then(|s| {
+            if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+                Some(PathBuf::from(format!(r"\\{unc}")))
+            } else {
+                s.strip_prefix(r"\\?\")
+                    .filter(|p| p.as_bytes().get(1) == Some(&b':'))
+                    .map(PathBuf::from)
+            }
+        });
+        let path: Vec<_> = shell_path
+            .as_deref()
+            .unwrap_or(&path)
+            .as_os_str()
+            .encode_wide()
+            .chain([0])
+            .collect();
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                windows_sys::w!("open"),
+                path.as_ptr(),
+                null(),
+                null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        anyhow::ensure!(result as isize > 32, "系统错误 {}", result as isize);
+    }
+    #[cfg(all(unix, not(target_os = "android")))]
+    {
+        let command = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        let status = std::process::Command::new(command).arg(path).status()?;
+        anyhow::ensure!(status.success(), "系统错误 {status}");
+    }
+    #[cfg(target_os = "android")]
+    return Err(anyhow::anyhow!("系统不支持打开文件夹"));
+    #[cfg(not(target_os = "android"))]
+    Ok(())
+}
+
+pub(super) fn track_folder(library: &Library, id: &str) -> Result<PathBuf> {
+    let path = library.path(id).context("歌曲已从本地曲库移除")?;
+    anyhow::ensure!(path.is_file(), "本地歌曲文件不存在");
+    Ok(std::path::absolute(path)?
+        .parent()
+        .context("找不到歌曲所在文件夹")?
+        .to_path_buf())
 }
 
 impl UiState {

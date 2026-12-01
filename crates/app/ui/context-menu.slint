@@ -1,0 +1,178 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+export component ContextClickArea inherits TouchArea {
+    callback context-request(length, length);
+    pointer-event(event) => {
+        if event.kind == PointerEventKind.up && event.button == PointerEventButton.right
+            && self.mouse-x >= 0px && self.mouse-x < self.width && self.mouse-y >= 0px && self.mouse-y < self.height {
+            root.context-request(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+        }
+    }
+}
+
+component MenuPanel inherits Rectangle {
+    background: Theme.panel;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.muted.with-alpha(0.27);
+}
+
+component MenuChoice inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    in property <bool> has-submenu;
+    in property <bool> submenu-opens-left;
+    out property <bool> hovered: touch.has-hover;
+    callback activated();
+    height: 34px;
+    border-radius: 6px;
+    background: root.selected || root.hovered ? Theme.elevated : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.activated(); }
+    HorizontalLayout {
+        padding-left: 12px; padding-right: 12px; spacing: 8px;
+        Text {
+            text: root.label; color: root.selected || root.hovered ? Theme.accent : Theme.ink;
+            font-size: 13px; vertical-alignment: center; overflow: elide; min-width: 0px; horizontal-stretch: 1;
+        }
+        if root.has-submenu: Text {
+            text: root.submenu-opens-left ? "‹" : "›";
+            width: 14px; font-size: 19px;
+            vertical-alignment: center; horizontal-alignment: center;
+            color: root.selected || root.hovered ? Theme.accent : Theme.muted;
+            accessible-role: none;
+        }
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.activated(); } }
+}
+
+export component LibraryContextMenu {
+    in property <[string]> playlists;
+    callback details(int);
+    callback add(int, int);
+    callback create(int);
+    callback open-folder();
+    callback open-track-folder(int);
+    private property <int> track: -1;
+    private property <bool> local-track;
+    private property <length> menu-x;
+    private property <length> menu-y;
+    private property <length> menu-width: 194px;
+    private property <length> submenu-width: 216px;
+    private property <int> main-count: track < 0 ? 1 : local-track ? 3 : 2;
+    private property <length> main-height: main-count * 34px + 10px;
+    private property <length> submenu-height: min(root.height - 8px, max(1, root.playlists.length) * 34px + 10px);
+    private property <bool> opens-left: menu-x + menu-width + submenu-width > root.width - 4px && menu-x >= submenu-width;
+
+    public function open(x: length, y: length, track: int, local: bool) {
+        if main.is-open { main.close(); }
+        root.track = track;
+        root.local-track = local;
+        root.menu-x = clamp(x, 4px, root.width - root.menu-width - 4px);
+        root.menu-y = clamp(y, 4px, root.height - root.main-height - 4px);
+        main.show();
+    }
+
+    function select-playlist(index: int) {
+        if index < 0 { return; }
+        main.close();
+        if index == 0 { root.create(root.track); } else { root.add(root.track, index - 1); }
+    }
+
+    main := PopupWindow {
+        x: root.menu-x; y: root.menu-y;
+        width: root.menu-width; height: root.main-height;
+        close-policy: close-on-click-outside;
+        forward-focus: main-focus;
+        property <int> selected: -1;
+        property <bool> submenu-hovered;
+        function activate(index: int) {
+            if index == 1 { if !submenu.is-open { submenu.show(); } }
+            if index == 0 {
+                self.close();
+                if root.track < 0 { root.open-folder(); } else { root.details(root.track); }
+            }
+            if index == 2 {
+                self.close();
+                root.open-track-folder(root.track);
+            }
+        }
+        main-focus := FocusScope {
+            key-pressed(event) => {
+                let count = root.main-count;
+                if event.text == Key.DownArrow { main.selected = Math.mod(main.selected + 1, count); return accept; }
+                if event.text == Key.UpArrow { main.selected = main.selected < 1 ? count - 1 : main.selected - 1; return accept; }
+                if event.text == Key.Return { main.activate(main.selected); return accept; }
+                if event.text == Key.RightArrow && main.selected == 1 { main.activate(1); return accept; }
+                return reject;
+            }
+            MenuPanel {
+                VerticalLayout {
+                    padding: 5px;
+                    MenuChoice {
+                        label: root.track < 0 ? "打开文件夹" : "查看歌曲详情";
+                        selected: main.selected == 0;
+                        changed hovered => { if self.hovered { main.selected = 0; submenu.close(); } }
+                        activated => { main.activate(0); }
+                    }
+                    if root.track >= 0: MenuChoice {
+                        label: "加入本地歌单"; has-submenu: true; submenu-opens-left: root.opens-left;
+                        selected: main.selected == 1 || submenu.is-open;
+                        changed hovered => {
+                            main.submenu-hovered = self.hovered;
+                            if self.hovered { main.selected = 1; }
+                        }
+                        activated => { main.activate(1); }
+                    }
+                    if root.local-track: MenuChoice {
+                        label: "打开文件所在文件夹";
+                        selected: main.selected == 2;
+                        changed hovered => { if self.hovered { main.selected = 2; submenu.close(); } }
+                        activated => { main.activate(2); }
+                    }
+                }
+            }
+        }
+        Timer { interval: 250ms; running: main.submenu-hovered && !submenu.is-open; triggered => { main.activate(1); } }
+        submenu := PopupWindow {
+            x: root.opens-left ? -root.submenu-width : root.menu-width;
+            y: clamp(root.menu-y + 39px, 4px, root.height - self.height - 4px) - root.menu-y;
+            width: root.submenu-width; height: root.submenu-height;
+            close-policy: close-on-click-outside;
+            forward-focus: submenu-focus;
+            property <int> selected: -1;
+            submenu-focus := FocusScope {
+                key-pressed(event) => {
+                    let count = max(1, root.playlists.length);
+                    if event.text == Key.LeftArrow { submenu.close(); return accept; }
+                    if event.text == Key.Return { root.select-playlist(submenu.selected); return accept; }
+                    if event.text == Key.DownArrow { submenu.selected = Math.mod(submenu.selected + 1, count); }
+                    else if event.text == Key.UpArrow { submenu.selected = submenu.selected < 1 ? count - 1 : submenu.selected - 1; }
+                    else { return reject; }
+                    let top = submenu.selected * 34px;
+                    submenu-list.content-y = -clamp(-submenu-list.content-y, top + 34px - submenu-list.visible-height, top);
+                    return accept;
+                }
+                MenuPanel {
+                    submenu-list := ScrollView {
+                        x: 5px; y: 5px; width: parent.width - 10px; height: parent.height - 10px;
+                        content-width: self.visible-width;
+                        VerticalLayout {
+                            width: submenu-list.visible-width;
+                            MenuChoice {
+                                label: "创建新歌单并加入"; selected: submenu.selected == 0;
+                                activated => { root.select-playlist(0); }
+                            }
+                            for i in max(0, root.playlists.length - 1): MenuChoice {
+                                label: root.playlists[i + 1]; selected: submenu.selected == i + 1;
+                                activated => { root.select-playlist(i + 1); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -80,6 +80,24 @@ impl std::fmt::Display for SourceError {
 }
 impl std::error::Error for SourceError {}
 pub type SourceResult = Result<Value, SourceError>;
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum DownloadQuality {
+    Standard,
+    High,
+    Lossless,
+    Hires,
+}
+impl DownloadQuality {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::High => "high",
+            Self::Lossless => "lossless",
+            Self::Hires => "hires",
+        }
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Manifest {
     pub id: String,
@@ -89,6 +107,8 @@ pub struct Manifest {
     pub capabilities: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search_page_size: Option<std::num::NonZeroU16>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub download_qualities: Vec<DownloadQuality>,
     pub network: Vec<String>,
     pub media: Vec<String>,
     #[serde(default)]

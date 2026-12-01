@@ -212,11 +212,28 @@ impl Library {
         Ok(warnings)
     }
     pub fn downloaded_path(&self, key: &ResourceKey) -> Option<PathBuf> {
-        let id = self.get(&format!("download/{}/{}", key.source, key.id));
+        self.downloaded_path_with_quality(key, None)
+    }
+
+    pub fn downloaded_path_with_quality(
+        &self,
+        key: &ResourceKey,
+        quality: Option<DownloadQuality>,
+    ) -> Option<PathBuf> {
+        let id = self.get(&download_key(key, quality));
         self.path(id.as_str()?).ok().filter(|p| p.is_file())
     }
 
-    pub fn index_download(&mut self, path: &Path, mut item: Item) -> Result<()> {
+    pub fn index_download(&mut self, path: &Path, item: Item) -> Result<()> {
+        self.index_download_with_quality(path, item, None)
+    }
+
+    pub fn index_download_with_quality(
+        &mut self,
+        path: &Path,
+        mut item: Item,
+        quality: Option<DownloadQuality>,
+    ) -> Result<()> {
         let directory = self.root.join("downloads").canonicalize()?;
         let path = path.canonicalize()?;
         anyhow::ensure!(
@@ -234,7 +251,8 @@ impl Library {
                 |r| r.get(0),
             )
             .optional()?;
-        let remote = format!("download/{}/{}", item.key.source, item.key.id);
+        let remote = download_key(&item.key, None);
+        let variant = quality.map(|quality| download_key(&item.key, Some(quality)));
         item.key = ResourceKey {
             source: "local".into(),
             id: local_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
@@ -243,10 +261,13 @@ impl Library {
         item.cover.clear();
         tx.execute("INSERT INTO tracks VALUES(?1,?2,?3,?4,?5) ON CONFLICT(path) DO UPDATE SET stamp=excluded.stamp,data=excluded.data",
             params![item.key.id, path, directory.to_string_lossy(), stamp, serde_json::to_string(&item)?])?;
-        tx.execute(
-            "INSERT OR REPLACE INTO kv(key,value) VALUES(?1,?2)",
-            params![remote, json!(item.key.id).to_string()],
-        )?;
+        let id = json!(item.key.id).to_string();
+        for key in std::iter::once(remote).chain(variant) {
+            tx.execute(
+                "INSERT OR REPLACE INTO kv(key,value) VALUES(?1,?2)",
+                params![key, id],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -334,7 +355,7 @@ impl Library {
                 self.edit_like(id, &a)?;
                 Ok(Value::Null)
             }
-            "createPlaylist" => {
+            "createPlaylist" if a.get("track").is_none() => {
                 let id = uuid::Uuid::new_v4().to_string();
                 self.db.execute(
                     "INSERT INTO playlists VALUES(?1,?2,'[]')",
@@ -342,23 +363,24 @@ impl Library {
                 )?;
                 Ok(json!(id))
             }
-            "addToPlaylist" | "removeFromPlaylist" => {
+            "createPlaylist" | "addToPlaylist" | "removeFromPlaylist" => {
+                let create = r.op == "createPlaylist";
                 let track = a["track"].as_str().unwrap_or("").to_owned();
                 let key = ResourceKey {
                     source: a["source"].as_str().unwrap_or("local").into(),
                     id: track,
                 };
-                Ok(json!(
-                    self.edit_playlist(
-                        id,
-                        key,
-                        r.op == "addToPlaylist",
-                        a.get("item")
-                            .cloned()
-                            .map(serde_json::from_value)
-                            .transpose()?,
-                    )?
-                ))
+                let (id, changed) = self.edit_playlist(
+                    (!create).then_some(id),
+                    a["name"].as_str().unwrap_or_default(),
+                    key,
+                    r.op != "removeFromPlaylist",
+                    a.get("item")
+                        .cloned()
+                        .map(serde_json::from_value)
+                        .transpose()?,
+                )?;
+                Ok(if create { json!(id) } else { json!(changed) })
             }
             "deletePlaylist" => {
                 self.db.execute("DELETE FROM playlists WHERE id=?1", [id])?;
@@ -452,6 +474,11 @@ impl Library {
             }
         }
     }
+}
+
+fn download_key(key: &ResourceKey, quality: Option<DownloadQuality>) -> String {
+    let bucket = quality.map_or_else(|| "download".into(), |q| format!("download-{}", q.as_str()));
+    format!("{bucket}/{}/{}", key.source, key.id)
 }
 impl MusicSource for Library {
     fn call(&mut self, r: Request) -> SourceResult {

@@ -173,12 +173,13 @@ impl Library {
 
     pub(super) fn edit_playlist(
         &mut self,
-        id: &str,
+        target: Option<&str>,
+        name: &str,
         key: ResourceKey,
         add: bool,
         snapshot: Option<Item>,
-    ) -> Result<bool> {
-        let (_, changed) = self.change_members(Some(id), "", |members| {
+    ) -> Result<(String, bool)> {
+        self.change_members(target, name, |members| {
             let index = members.iter().position(|m| m.key() == key);
             match (add, index) {
                 (true, None) => {
@@ -198,8 +199,7 @@ impl Library {
                 _ => return Ok(false),
             }
             Ok(true)
-        })?;
-        Ok(changed)
+        })
     }
 
     pub fn import_playlist(
