@@ -116,6 +116,15 @@ python scripts/build-android.py
 
 播放器正式版在同一条 GitHub Release 提供同版本的 Windows 单文件 EXE、便携 ZIP 和已签名的 Android ARM64 APK。同时发布音乐源时，将该标签下的插件包和 `plugins.json` 一起上传，供播放器内的「在线插件」读取。
 
+在 Windows 上完成前述构建和 Android 正式签名配置后，可在干净的 `main` 分支运行自动发布脚本。它按 `Cargo.toml` 中的版本递增补丁号，同步 Cargo 锁文件和下载链接，执行检查、构建、推送，然后校验附件并发布 GitHub Release。GitHub 身份从 `GH_TOKEN` 或 Git Credential Manager 读取。
+
+```powershell
+python scripts/release.py --dry-run
+python scripts/release.py --notes-file build/release-notes.md
+```
+
+可用 `--bump minor` 或 `--bump major` 调整递增级别，省略 `--notes-file` 时由 GitHub 生成发布说明。脚本创建版本提交后，如果构建或上传中断，在该提交上运行 `python scripts/release.py --resume`。如果草稿尚未创建，可同时传回原来的 `--notes-file`。
+
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
