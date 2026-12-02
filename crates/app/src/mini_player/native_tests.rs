@@ -432,17 +432,14 @@ fn embedded_parent_and_cross_monitor_drag_keep_native_and_rendered_geometry_in_s
                             unsafe {
                                 GetWindowRect(handle, &mut before);
                             }
-                            host.input = Some(POINT {
-                                x: before.left + 50,
-                                y: before.top + 20,
-                            });
-                            host.drag(&mini, true);
+                            // The first move can exceed the threshold before the host receives the anchor.
                             host.input = Some(POINT {
                                 x: before.left + 80 + 50,
                                 y: before.top + 20,
                             });
+                            host.drag(&mini, true, 50.0 / mini.window().scale_factor());
                             host.update(&mini, &ui)?;
-                            host.drag(&mini, false);
+                            host.drag(&mini, false, 0.0);
                             let mut after = RECT::default();
                             unsafe {
                                 GetWindowRect(handle, &mut after);

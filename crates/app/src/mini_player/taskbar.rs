@@ -311,17 +311,8 @@ impl Host {
         }
     }
 
-    pub fn drag(&mut self, mini: &crate::MiniPlayer, down: bool) {
-        let cursor = self.cursor();
-        self.drag = if down {
-            hwnd(mini.window()).and_then(|h| {
-                let p = cursor?;
-                let mut r = RECT::default();
-                (unsafe { GetWindowRect(h, &mut r) != 0 }).then_some(p.x - r.left)
-            })
-        } else {
-            None
-        };
+    pub fn drag(&mut self, mini: &crate::MiniPlayer, down: bool, press_x: f32) {
+        self.drag = down.then(|| (press_x * mini.window().scale_factor()).round() as i32);
     }
 
     fn cursor(&self) -> Option<POINT> {

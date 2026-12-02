@@ -290,6 +290,13 @@ export component MiniPlayer inherits Window {
     private property <color> bar-accent:root.embedded ? (root.taskbar-light ? #7953ac : #d6b6fa) : Theme.accent;
     private property <bool> compact-bar:root.embedded || root.height < 60px;
     private property <length> control-height:root.compact-bar ? min(32px, root.height - 8px) : 44px;
+    // Song/lyric text is a second taskbar drag surface. Wait for a short
+    // movement so a plain click and the double-click restore never nudge it.
+    private property <length> song-press-x;
+    private property <length> song-press-y;
+    private property <bool> song-drag-ready;
+    private property <bool> song-dragging;
+    private property <bool> previous-song-drag;
     in property <string> song;
     in property <string> artist;
     in property <string> lyric;
@@ -300,7 +307,7 @@ export component MiniPlayer inherits Window {
     in property <bool> has-track;
     in property <FavoriteState> favorite:no-track;
     callback action(string);
-    callback taskbar-drag(bool);
+    callback taskbar-drag(bool, length);
     callback taskbar-drag-moved();
     bar-hover:=TouchArea {x:2px;y:2px;width:parent.width - 4px;height:parent.height - 4px;
         Rectangle {background:root.embedded ? transparent : Theme.panel;border-radius:12px;border-width:root.embedded ? 0px : 1px;border-color:Theme.line;}
@@ -315,10 +322,10 @@ export component MiniPlayer inherits Window {
                 if root.embedded: TouchArea {
                     mouse-cursor:ew-resize;
                     pointer-event(event)=>{
-                        if event.kind == PointerEventKind.cancel { root.taskbar-drag(false); }
+                        if event.kind == PointerEventKind.cancel { root.taskbar-drag(false, 0px); }
                         else if event.button == PointerEventButton.left {
-                            if event.kind == PointerEventKind.down { root.taskbar-drag(true); }
-                            if event.kind == PointerEventKind.up { root.taskbar-drag(false); }
+                            if event.kind == PointerEventKind.down { root.taskbar-drag(true, self.absolute-position.x + self.mouse-x); }
+                            if event.kind == PointerEventKind.up { root.taskbar-drag(false, 0px); }
                         }
                     }
                     moved=>{if self.pressed { root.taskbar-drag-moved(); }}
@@ -337,7 +344,46 @@ export component MiniPlayer inherits Window {
                         ink:root.bar-ink;highlight:root.bar-accent;font-size:root.compact-bar ? 12px : 14px;
                     }
                 }
-                TouchArea {double-clicked=>{root.action("restore");}}
+                TouchArea {
+                    mouse-cursor:root.embedded ? ew-resize : default;
+                    double-clicked=>{
+                        if !root.embedded || (!root.song-dragging && !root.previous-song-drag) { root.action("restore"); }
+                    }
+                    pointer-event(event)=>{
+                        if root.embedded {
+                            if event.kind == PointerEventKind.cancel {
+                                root.song-drag-ready = false;
+                                root.previous-song-drag = root.song-dragging;
+                                if root.song-dragging { root.song-dragging = false; root.taskbar-drag(false, 0px); }
+                            } else if event.button == PointerEventButton.left {
+                                if event.kind == PointerEventKind.down {
+                                    if root.song-dragging { root.song-dragging = false; root.taskbar-drag(false, 0px); }
+                                    root.song-press-x = self.absolute-position.x + self.mouse-x;
+                                    root.song-press-y = self.mouse-y;
+                                    root.song-drag-ready = true;
+                                } else if event.kind == PointerEventKind.up {
+                                    root.song-drag-ready = false;
+                                    root.previous-song-drag = root.song-dragging;
+                                    if root.song-dragging { root.song-dragging = false; root.taskbar-drag(false, 0px); }
+                                }
+                            }
+                        }
+                    }
+                    moved=>{
+                        if root.embedded && self.pressed && root.song-drag-ready {
+                            let pointer-x = self.absolute-position.x + self.mouse-x;
+                            if pointer-x - root.song-press-x > 4px || root.song-press-x - pointer-x > 4px
+                            || self.mouse-y - root.song-press-y > 4px || root.song-press-y - self.mouse-y > 4px {
+                                root.song-drag-ready = false;
+                                root.song-dragging = true;
+                                root.taskbar-drag(true, root.song-press-x);
+                                root.taskbar-drag-moved();
+                            }
+                        } else if root.embedded && self.pressed && root.song-dragging {
+                            root.taskbar-drag-moved();
+                        }
+                    }
+                }
             }
             ListIconButton {icon:@image-url("icons/previous.svg");description:"上一首";enabled:root.has-track;width:root.compact-bar ? 28px : 32px;height:root.control-height;foreground:root.bar-ink;background:transparent;clicked=>{root.action("previous");}}
             ListIconButton {icon:root.playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");description:root.playing ? "暂停" : "播放";

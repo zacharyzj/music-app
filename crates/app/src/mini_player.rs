@@ -245,7 +245,9 @@ impl Bar {
         sync(&self.mini, ui);
         if let Some(host) = self.host.borrow_mut().as_mut() {
             match host.update(&self.mini, ui) {
-                Ok(()) => ui.set_mini_player_status("按住左侧把手调整空位，位置自动保存".into()),
+                Ok(()) => {
+                    ui.set_mini_player_status("按住左侧把手或歌曲区域调整空位，位置自动保存".into())
+                }
                 Err(error) => {
                     let _ = self.mini.hide();
                     ui.set_mini_player_status(error.to_string().into());
@@ -335,7 +337,7 @@ pub(super) fn install(ui: &AppWindow, db: &Library, root: PathBuf) -> Result<()>
     });
     let weak = ui.as_weak();
     let state = Rc::downgrade(&bar);
-    bar.mini.on_taskbar_drag(move |down| {
+    bar.mini.on_taskbar_drag(move |down, press_x| {
         let (Some(ui), Some(bar)) = (weak.upgrade(), state.upgrade()) else {
             return;
         };
@@ -344,7 +346,7 @@ pub(super) fn install(ui: &AppWindow, db: &Library, root: PathBuf) -> Result<()>
             bar.update(&ui);
         }
         if let Some(host) = bar.host.borrow_mut().as_mut() {
-            host.drag(&bar.mini, down);
+            host.drag(&bar.mini, down, press_x);
             if !down
                 && let Err(error) = Library::open(&bar.root)
                     .and_then(|db| db.set(TASKBAR_POSITIONS, json!(host.positions)))
@@ -467,7 +469,7 @@ mod tests {
     #[test]
     fn mini_bar_buttons_use_player_actions_and_disable_pending_favorites() -> Result<()> {
         use std::cell::RefCell;
-        let _clock = crate::test_ui::test_clock()?;
+        let clock = crate::test_ui::test_clock()?;
         let mini = MiniPlayer::new()?;
         mini.show()?;
         mini.window().set_size(slint::PhysicalSize::new(620, 72));
@@ -560,12 +562,82 @@ mod tests {
         mini.set_embedded(true);
         let drag_events = Rc::new(RefCell::new(Vec::new()));
         let events = drag_events.clone();
-        mini.on_taskbar_drag(move |down| events.borrow_mut().push(down));
+        mini.on_taskbar_drag(move |down, press_x| events.borrow_mut().push((down, press_x)));
+        let drag_moves = Rc::new(std::cell::Cell::new(0u32));
+        let moves = drag_moves.clone();
+        mini.on_taskbar_drag_moved(move || moves.set(moves.get() + 1));
         mini.window().set_size(slint::PhysicalSize::new(500, 48));
+        let drag = |from: (f32, f32), to: (f32, f32), steps: u32| {
+            let point = |t: f32| {
+                slint::LogicalPosition::new(
+                    from.0 + (to.0 - from.0) * t,
+                    from.1 + (to.1 - from.1) * t,
+                )
+            };
+            let button = slint::platform::PointerEventButton::Left;
+            mini.window()
+                .dispatch_event(slint::platform::WindowEvent::PointerMoved {
+                    position: point(0.0),
+                });
+            mini.window()
+                .dispatch_event(slint::platform::WindowEvent::PointerPressed {
+                    position: point(0.0),
+                    button,
+                });
+            for step in 1..=steps {
+                mini.window()
+                    .dispatch_event(slint::platform::WindowEvent::PointerMoved {
+                        position: point(step as f32 / steps as f32),
+                    });
+            }
+            mini.window()
+                .dispatch_event(slint::platform::WindowEvent::PointerReleased {
+                    position: point(1.0),
+                    button,
+                });
+        };
+        clock(600);
         crate::test_ui::click(mini.window(), 100.0, 24.0);
-        assert!(drag_events.borrow().is_empty());
+        assert!(
+            drag_events.borrow().is_empty(),
+            "clicking the song text must not start a taskbar drag"
+        );
+        assert_eq!(drag_moves.get(), 0);
+        clock(600);
+        drag((100.0, 24.0), (102.0, 24.0), 4);
+        assert!(
+            drag_events.borrow().is_empty(),
+            "small pointer jitter must not start a taskbar drag"
+        );
+        assert_eq!(drag_moves.get(), 0);
+        clock(600);
+        crate::test_ui::click(mini.window(), 100.0, 24.0);
+        clock(100);
+        drag((100.0, 24.0), (150.0, 24.0), 1);
+        assert_eq!(*drag_events.borrow(), [(true, 100.0), (false, 0.0)]);
+        assert_eq!(
+            drag_moves.get(),
+            1,
+            "the threshold-crossing move must place the bar"
+        );
+        assert!(
+            actions.borrow().is_empty(),
+            "click then drag must not restore"
+        );
+        clock(600);
+        drag_events.borrow_mut().clear();
         crate::test_ui::click(mini.window(), 15.0, 24.0);
-        assert_eq!(*drag_events.borrow(), [true, false]);
+        assert_eq!(*drag_events.borrow(), [(true, 15.0), (false, 0.0)]);
+        mini.set_embedded(false);
+        mini.window().set_size(slint::PhysicalSize::new(500, 48));
+        clock(600);
+        drag_events.borrow_mut().clear();
+        drag((100.0, 24.0), (180.0, 24.0), 4);
+        assert!(
+            drag_events.borrow().is_empty(),
+            "floating bars keep text dragging disabled"
+        );
+        mini.set_embedded(true);
         mini.set_has_track(true);
         mini.set_favorite(crate::FavoriteState::Liked);
         for width in [500, 360, 260] {
@@ -593,6 +665,12 @@ mod tests {
                 ["previous", "pause", "next", "favorite-current"]
             );
         }
+        mini.window().set_size(slint::PhysicalSize::new(500, 48));
+        clock(600);
+        crate::test_ui::click(mini.window(), 100.0, 24.0);
+        assert!(actions.borrow().is_empty(), "a single click stays inert");
+        crate::test_ui::click(mini.window(), 100.0, 24.0);
+        assert_eq!(actions.take(), ["restore"]);
         Ok(())
     }
 }
