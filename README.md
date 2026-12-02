@@ -6,9 +6,9 @@ Music Player 是用 Rust、Slint 和 libmpv 构建的本地优先音乐播放器
 
 | 平台 | 0.2.27 正式包 | 使用方式 |
 | --- | --- | --- |
-| Windows x64 | [下载单文件 EXE](https://github.com/zacharyzj/music-app/releases/download/plugins-v0.2.30/MusicPlayer-windows-x64-0.2.30.exe) | 双击运行。首次启动时会将内置的 libmpv 释放到当前用户的缓存目录，后续启动复用同一份 DLL。 |
-| Windows x64 便携目录 | [下载 ZIP](https://github.com/zacharyzj/music-app/releases/download/plugins-v0.2.30/MusicPlayer-windows-x64-0.2.30.zip) | 完整解压后运行 `music-app.exe`。`mpv-2.dll` 和使用文档已放在同一包内。 |
-| Android 8.0 及以上，ARM64 | [下载 APK](https://github.com/zacharyzj/music-app/releases/download/plugins-v0.2.30/MusicPlayer-android-arm64-v8a-0.2.30.apk) | 打开 APK，按系统提示安装。已有正式版可直接覆盖升级。 |
+| Windows x64 | [下载单文件 EXE](https://github.com/zacharyzj/music-app/releases/download/plugins-v0.2.31/MusicPlayer-windows-x64-0.2.31.exe) | 双击运行。首次启动时会将内置的 libmpv 释放到当前用户的缓存目录，后续启动复用同一份 DLL。 |
+| Windows x64 便携目录 | [下载 ZIP](https://github.com/zacharyzj/music-app/releases/download/plugins-v0.2.31/MusicPlayer-windows-x64-0.2.31.zip) | 完整解压后运行 `music-app.exe`。`mpv-2.dll` 和使用文档已放在同一包内。 |
+| Android 8.0 及以上，ARM64 | [下载 APK](https://github.com/zacharyzj/music-app/releases/download/plugins-v0.2.31/MusicPlayer-android-arm64-v8a-0.2.31.apk) | 打开 APK，按系统提示安装。已有正式版可直接覆盖升级。 |
 
 播放器会在启动时检查 GitHub 正式版。也可以到「设置与插件 → 播放器更新」手动检查。「下载新版」会打开适合当前系统和架构的附件，缺少对应附件时会打开发布页。Windows 用户退出旧播放器后即可换用新文件。[所有版本](https://github.com/zacharyzj/music-app/releases)
 
