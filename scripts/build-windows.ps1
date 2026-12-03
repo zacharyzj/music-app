@@ -84,6 +84,31 @@ function Move-StagedOutput([IO.FileSystemInfo]$source, [string]$destination) {
         }
     }
 }
+# Optional Authenticode signing. Unsigned downloads trigger SmartScreen's
+# "Windows 已保护你的电脑"; release builds should provide a PFX or a store thumbprint.
+function Sign-Executable([string]$path) {
+    $pfx = $env:MUSIC_SIGN_PFX
+    $thumbprint = $env:MUSIC_SIGN_THUMBPRINT
+    if (!$pfx -and !$thumbprint) { return }
+    $signtool = (Get-Command signtool.exe -ErrorAction SilentlyContinue).Source
+    if (!$signtool) { throw 'signtool.exe not found; install the Windows SDK or add it to PATH' }
+    $timestamp = $env:MUSIC_SIGN_TIMESTAMP_URL
+    if (!$timestamp) { $timestamp = 'http://timestamp.digicert.com' }
+    $arguments = @('sign', '/fd', 'SHA256', '/td', 'SHA256', '/tr', $timestamp)
+    if ($pfx) {
+        $arguments += @('/f', $pfx)
+        if ($env:MUSIC_SIGN_PASSWORD) { $arguments += @('/p', $env:MUSIC_SIGN_PASSWORD) }
+    } else {
+        $arguments += @('/sha1', $thumbprint)
+    }
+    $arguments += $path
+    & $signtool @arguments
+    if ($LASTEXITCODE -ne 0) { throw "Code signing failed: $path" }
+    $signature = Get-AuthenticodeSignature -LiteralPath $path
+    if ($signature.Status -ne 'Valid') {
+        throw "Code signature is not valid ($($signature.Status)): $path"
+    }
+}
 function Install-PendingPackage {
     $manifest = Get-Content -Raw -LiteralPath (Join-Path $pending 'outputs.json') | ConvertFrom-Json
     $player = $manifest.player
@@ -176,29 +201,42 @@ try {
     [IO.Directory]::CreateDirectory($package) | Out-Null
     Copy-Item -LiteralPath (Join-Path $cargoTarget "$profile/music-app.exe"), $mpv, 'README.md', 'THIRD_PARTY_NOTICES.md' -Destination $package
     Copy-Item -LiteralPath 'docs' -Destination $package -Recurse
+    Sign-Executable (Join-Path $package 'music-app.exe')
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::CreateFromDirectory($package, "$package.zip")
-    Copy-Item -LiteralPath (Join-Path $package 'music-app.exe') -Destination "$package.exe"
-    $digest = (Get-FileHash -LiteralPath $mpv -Algorithm SHA256).Hash.ToLowerInvariant()
-    # Newly copied executables can be held briefly by another process.
-    for ($attempt = 0; ; $attempt++) {
-        try { $stream = [IO.File]::Open("$package.exe", 'Open', 'ReadWrite', 'None'); break }
-        catch [IO.IOException] {
-            if ($attempt -ge 11) { throw }
-            Start-Sleep -Milliseconds 400
-        }
-    }
+    # libmpv is shipped pre-compressed: LZMA needs ~33 MB for this DLL where deflate
+    # needs ~46 MB. crates/player decompresses the stored entry on first launch.
+    $payload = Join-Path $work 'mpv-2.dll.lzma'
+    $python = Get-Command python -ErrorAction SilentlyContinue
+    if (!$python) { throw 'python is required to compress the bundled libmpv payload' }
+    & $python.Source (Join-Path $PSScriptRoot 'compress-payload.py') $mpv $payload
+    if ($LASTEXITCODE -ne 0) { throw 'libmpv payload compression failed' }
     try {
-        $null = $stream.Seek(0, [IO.SeekOrigin]::End)
-        $archive = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Create, $true)
+        Copy-Item -LiteralPath (Join-Path $package 'music-app.exe') -Destination "$package.exe"
+        $digest = (Get-FileHash -LiteralPath $mpv -Algorithm SHA256).Hash.ToLowerInvariant()
+        # Newly copied executables can be held briefly by another process.
+        for ($attempt = 0; ; $attempt++) {
+            try { $stream = [IO.File]::Open("$package.exe", 'Open', 'ReadWrite', 'None'); break }
+            catch [IO.IOException] {
+                if ($attempt -ge 11) { throw }
+                Start-Sleep -Milliseconds 400
+            }
+        }
         try {
-            $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $mpv, 'mpv-2.dll')
-            $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $package 'THIRD_PARTY_NOTICES.md'), 'THIRD_PARTY_NOTICES.md')
-            $entry = $archive.CreateEntry('mpv-2.dll.sha256').Open()
-            try { $entry.Write([Text.Encoding]::ASCII.GetBytes($digest), 0, $digest.Length) }
-            finally { $entry.Dispose() }
-        } finally { $archive.Dispose() }
-    } finally { $stream.Dispose() }
+            $null = $stream.Seek(0, [IO.SeekOrigin]::End)
+            $archive = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Create, $true)
+            try {
+                $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $payload, 'mpv-2.dll.lzma', [IO.Compression.CompressionLevel]::NoCompression)
+                $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $package 'THIRD_PARTY_NOTICES.md'), 'THIRD_PARTY_NOTICES.md')
+                $entry = $archive.CreateEntry('mpv-2.dll.sha256').Open()
+                try { $entry.Write([Text.Encoding]::ASCII.GetBytes($digest), 0, $digest.Length) }
+                finally { $entry.Dispose() }
+            } finally { $archive.Dispose() }
+        } finally { $stream.Dispose() }
+    } finally { Remove-Item -LiteralPath $payload -ErrorAction SilentlyContinue }
+    # Sign the single file only after its payload is appended: the Authenticode hash
+    # covers that overlay, so an earlier signature would no longer verify.
+    Sign-Executable "$package.exe"
     $files = @((Get-ChildItem -LiteralPath $next -Filter '*.zip' -File).Name) + 'plugins.json'
     if (![IO.File]::Exists((Join-Path $next 'plugins.json'))) { throw 'Missing plugin index' }
     [IO.File]::WriteAllText((Join-Path $next 'outputs.json'), (@{player = $OutputName; files = $files} | ConvertTo-Json))

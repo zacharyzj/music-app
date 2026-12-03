@@ -128,6 +128,31 @@ fn load_file(
     args
 }
 
+// Keep a short, bounded record of load failures so a field report of "loading failed"
+// can be traced to the exact URL and mpv reason. Logging must never affect playback.
+fn log_failure(url: &str, reason: &str) {
+    // Drop the query string: signed media URLs carry account tokens we should not persist.
+    let target = url.split(['?', '#']).next().unwrap_or(url);
+    let path = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .map(|dir| dir.join("MusicPlayer").join("player.log"))
+        .unwrap_or_else(|| std::path::PathBuf::from("player.log"));
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if std::fs::metadata(&path).is_ok_and(|meta| meta.len() > 256 * 1024) {
+        let _ = std::fs::remove_file(&path);
+    }
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0);
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        use std::io::Write;
+        let _ = writeln!(file, "{timestamp}\t{reason}\t{target}");
+    }
+}
+
 unsafe fn dispatch(h: Handle, command: MpvCommand, args: &[impl AsRef<str>]) -> Result<c_int> {
     let strings = args
         .iter()
@@ -270,6 +295,18 @@ unsafe fn run(
         ] {
             set(h, CString::new(k)?.as_ptr(), CString::new(v)?.as_ptr());
         }
+        // Verbose mpv logging is opt-in. Point MUSIC_API_MPV_LOG at a file when diagnosing
+        // a failed load; release builds must not rewrite a log on every launch.
+        if let Some(path) = std::env::var_os("MUSIC_API_MPV_LOG") {
+            let path = std::path::PathBuf::from(path);
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            set(h, CString::new("msg-level")?.as_ptr(), CString::new("all=v")?.as_ptr());
+            if let Ok(value) = CString::new(path.to_string_lossy().as_ref()) {
+                set(h, CString::new("log-file")?.as_ptr(), value.as_ptr());
+            }
+        }
         if init(h) < 0 {
             return Err(anyhow!("mpv_initialize failed"));
         }
@@ -329,6 +366,7 @@ unsafe fn run(
             })
         };
         let mut pending_file = None;
+        let mut last_url: Option<String> = None;
         let mut inline = inline::InlineOutput::new(&lib, h, api, frames);
         let inline_failure = |inline: &mut inline::InlineOutput<'_>, error: anyhow::Error| {
             if let Some(ticket) = inline.ticket() {
@@ -391,6 +429,7 @@ unsafe fn run(
                                 h,
                                 &["set", "pause", if start.paused { "yes" } else { "no" }],
                             )?;
+                            last_url = Some(url.clone());
                             pending_file = Some(load_file(
                                 url,
                                 referrer,
@@ -510,7 +549,11 @@ unsafe fn run(
                 match load {
                     Ok(entry) => requested_entry = Some(entry),
                     Err(e) => {
-                        let _ = tx.send(PlayerEvent::TrackFailed(generation, e.to_string()));
+                        let reason = e.to_string();
+                        if let Some(url) = &last_url {
+                            log_failure(url, &reason);
+                        }
+                        let _ = tx.send(PlayerEvent::TrackFailed(generation, reason));
                     }
                 }
             }
@@ -571,6 +614,9 @@ unsafe fn run(
                             }
                             4 => {
                                 let reason = CStr::from_ptr(error(end.error)).to_string_lossy();
+                                if let Some(url) = &last_url {
+                                    log_failure(url, &reason);
+                                }
                                 let _ = tx.send(PlayerEvent::TrackFailed(
                                     generation,
                                     reason.into_owned(),

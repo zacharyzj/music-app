@@ -44,7 +44,12 @@ fn extract<R: Read + io::Seek>(archive: &mut ZipArchive<R>, cache: &Path) -> Res
     }
     fs::create_dir_all(&dir)?;
     let mut pending = tempfile::NamedTempFile::new_in(&dir)?;
-    io::copy(&mut archive.by_name("mpv-2.dll")?, &mut pending)?;
+    // The entry is already compressed (see scripts/compress-payload.py): LZMA needs
+    // ~33 MB for this DLL where deflate needs ~46 MB.
+    lzma_rs::lzma_decompress(
+        &mut io::BufReader::new(archive.by_name("mpv-2.dll.lzma")?),
+        &mut pending,
+    )?;
     ensure!(digest(pending.path())? == expected, "内置 libmpv 校验失败");
     if let Err(error) = pending.persist(&dll)
         && !digest(&dll).is_ok_and(|hash| hash == expected)
@@ -62,14 +67,18 @@ mod tests {
 
     #[test]
     fn reuses_repairs_and_verifies_the_embedded_library() -> Result<()> {
-        let mut binary = Cursor::new(Vec::new());
-        binary.write_all(b"MZ executable prefix")?;
-        let mut writer = ZipWriter::new(binary);
         let library = b"test media library";
-        writer.start_file("mpv-2.dll.sha256", SimpleFileOptions::default())?;
+        let mut packed = Vec::new();
+        lzma_rs::lzma_compress(&mut Cursor::new(library), &mut packed)?;
+        let mut binary = Cursor::new(b"MZ executable prefix".to_vec());
+        binary.set_position(binary.get_ref().len() as u64);
+        let stored =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        let mut writer = ZipWriter::new(binary);
+        writer.start_file("mpv-2.dll.sha256", stored)?;
         write!(writer, "{:x}", Sha256::digest(library))?;
-        writer.start_file("mpv-2.dll", SimpleFileOptions::default())?;
-        writer.write_all(library)?;
+        writer.start_file("mpv-2.dll.lzma", stored)?;
+        writer.write_all(&packed)?;
         let mut archive = ZipArchive::new(writer.finish()?)?;
         let cache = tempfile::tempdir()?;
         let dll = extract(&mut archive, cache.path())?;

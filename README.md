@@ -101,6 +101,10 @@ cargo run -p music-app --locked
 
 `-Debug` 可生成调试包。打包成功后才清理旧的 Windows 产物，并保留 `dist/native/mpv-2.dll` 和 `dist/android/`。被运行中的播放器占用的旧文件或目录会留到下次成功打包时清理，同名产物被占用时使用带序号的新名称。
 
+未签名的 EXE 在下载或跨机器复制后会被 SmartScreen 拦截，显示“Windows 已保护你的电脑”。要生成签名包，给打包机提供 `signtool` 和证书：设置 `MUSIC_SIGN_PFX`（PFX 路径）与 `MUSIC_SIGN_PASSWORD`，或设置 `MUSIC_SIGN_THUMBPRINT`（证书存储中的指纹）。脚本会对便携 `music-app.exe` 和追加了载荷的单文件 EXE 签名并校验，可用 `MUSIC_SIGN_TIMESTAMP_URL` 覆盖默认时间戳服务；未设置这些变量时构建行为不变。
+
+排查播放失败时，把 `MUSIC_API_MPV_LOG` 指向日志路径后再启动（例如 `$env:MUSIC_API_MPV_LOG="$env:LOCALAPPDATA\MusicPlayer\mpv.log"`），mpv 会输出详细日志。每次加载失败还会把时间、失败地址和 mpv 原因追加到 `%LOCALAPPDATA%\MusicPlayer\player.log`，文件超过 256 KB 时自动重建。
+
 ### Android
 
 构建 ARM64 正式包需要 Python 3.11+、JDK 21、Android SDK Platform 36、Build Tools 36.0.0、NDK 30.0.16248370 和主机 libclang。设置 `ANDROID_HOME`、`ANDROID_NDK_HOME` 和 `JAVA_HOME`，需要时用 `LIBCLANG_PATH` 指向 libclang 所在目录。

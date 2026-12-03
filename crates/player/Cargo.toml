@@ -13,6 +13,7 @@ tempfile = "3"
 directories = "6"
 sha2 = "0.10"
 zip = { version = "2.4", default-features = false, features = ["deflate"] }
+lzma-rs = "0.3"
 windows = { version = "0.62", features = ["Win32_Media_Audio", "Win32_System_Com"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
