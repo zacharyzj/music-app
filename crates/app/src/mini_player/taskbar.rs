@@ -262,6 +262,7 @@ pub(super) struct Host {
     stop: Arc<AtomicBool>,
     bars: Vec<Taskbar>,
     error: Option<String>,
+    rejected_parent: Option<(usize, String)>,
     pub positions: BTreeMap<String, f64>,
     drag: Option<i32>,
     #[cfg(test)]
@@ -304,6 +305,7 @@ impl Host {
             stop,
             bars: Vec::new(),
             error: None,
+            rejected_parent: None,
             positions: BTreeMap::new(),
             drag: None,
             #[cfg(test)]
@@ -350,6 +352,12 @@ impl Host {
             unsafe { IsWindow(bar.hwnd as HWND) } != 0,
             "正在等待任务栏恢复…"
         );
+        if let Some((target, error)) = &self.rejected_parent {
+            if *target == bar.hwnd {
+                anyhow::bail!("{error}");
+            }
+            self.rejected_parent = None;
+        }
         let mut preferred = self
             .positions
             .get(&bar.device)
@@ -376,7 +384,12 @@ impl Host {
             mini.show()?;
         }
         let handle = hwnd(mini.window()).context("无法创建播放条窗口")?;
-        parent(handle, bar.hwnd as HWND)?;
+        if let Err(error) = parent(handle, bar.hwnd as HWND) {
+            // The timer continues checking Explorer, but showing the window on every
+            // failed reparent attempt flashes a separate button in the taskbar.
+            self.rejected_parent = Some((bar.hwnd, error.to_string()));
+            return Err(error);
+        }
         let x = target.0[0] - bar.rect.0[0];
         let y = target.0[1] - bar.rect.0[1];
         // SetWindowPos uses parent-client coordinates for this actual child HWND.
@@ -457,21 +470,20 @@ fn parent(handle: HWND, target: HWND) -> Result<()> {
     );
     unsafe {
         SetWindowLongPtrW(handle, GWL_STYLE, child_style as isize);
+    }
+    if !same_parent {
+        unsafe { SetParent(handle, target) };
+        let error = std::io::Error::last_os_error();
+        if unsafe { GetParent(handle) } != target {
+            unsafe { SetWindowLongPtrW(handle, GWL_STYLE, style as isize) };
+            anyhow::bail!("无法嵌入任务栏：{error}，可切换桌面悬浮");
+        }
+    }
+    unsafe {
         // Supply per-pixel alpha ourselves; normal GDI child painting is hidden
         // by Explorer's XAML surface. Do not mix this with color-key attributes.
         SetWindowLongPtrW(handle, GWL_EXSTYLE, child_ex as isize);
         SetWindowRgn(handle, std::ptr::null_mut(), 1);
-        if !same_parent {
-            SetParent(handle, target);
-        }
-    }
-    if unsafe { GetParent(handle) } != target {
-        unsafe {
-            SetWindowLongPtrW(handle, GWL_STYLE, style as isize);
-        }
-        anyhow::bail!("无法嵌入任务栏：{}", std::io::Error::last_os_error());
-    }
-    unsafe {
         SetWindowPos(
             handle,
             HWND_TOP,
