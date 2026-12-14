@@ -1,12 +1,14 @@
 export const API = "https://api.bilibili.com";
 export const SEARCH = "https://search.bilibili.com/";
 export const SITE = "https://www.bilibili.com/";
+export const BV = /^BV[0-9A-Za-z]{10}$/;
 export const PASSPORT = "https://passport.bilibili.com/x/passport-login/web/qrcode/";
 export const SESSION_NAMES = ["SESSDATA", "bili_jct", "DedeUserID", "DedeUserID__ckMd5", "sid"];
 const VISITOR_NAMES = ["buvid3", "buvid4", "b_nut"];
 let visitor;
 
 function checkStatus(code, message) {
+  if (code === -101) throw new Error("请重新扫码登录哔哩哔哩");
   if ([403, 412, 429, -352, -412, -509].includes(code)) {
     throw new Error("哔哩哔哩暂时限制了请求，请稍后重试或在官方客户端完成验证");
   }
@@ -39,7 +41,14 @@ export async function jsonRequest(url, {cookies = {}, referrer = SITE, allowGues
   const body = await response.json();
   if (allowGuest && body.code === -101) return {data: null};
   checkStatus(body.code, body.message);
-  return {data: body.data, headers: response.headers};
+  // Season details and episode streams use the PGC result envelope.
+  return {data: body.data ?? body.result, headers: response.headers};
+}
+
+export function mediaUrl(raw) {
+  if (typeof raw !== "string") return "";
+  const url = raw.replace(/^(?:http:)?\/\//i, "https://");
+  return host.mediaAllowed(url) ? url : "";
 }
 
 export function session() {

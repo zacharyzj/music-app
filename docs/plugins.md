@@ -90,7 +90,11 @@ API 请求必须为清单允许的 HTTPS 域名；支持精确域名和 `*.examp
 
 插件清单可声明 `searchPageSize` 为正整数，默认 50。宿主按每个源自己的页长推进搜索偏移。哔哩哔哩使用 20。只读源可声明 `readOnly` 隐藏收藏操作，同时保留账号登录。
 
-`stream({ id })` 返回 `{ url, referrer? }`。可选的 `referrer` 为音乐源已声明的 HTTPS 来源页，路径支持字母、数字和 `/._-~`。播放器仅对本曲目设置 HTTP Referer。哔哩哔哩在 API 请求中使用本插件加密保存的会话，并用 BV 号对应的视频页作为播放来源页。
+`stream({ id })` 返回 `{ url, referrer? }`。可选的 `referrer` 为音乐源已声明的 HTTPS 来源页，路径支持字母、数字和 `/._-~`。播放器仅对本曲目设置 HTTP Referer。哔哩哔哩用 BV 号对应的视频页或 `ep` 加集号对应的剧集页作为播放来源页。账号会话仅发往 B 站接口。
+
+同时声明 `video` 和 `videoFeed` 的来源使用视频卡片布局。首页、分类和站内搜索返回的 `tracks` 可以点封面观看，`pages` 可以打开下一级 `browse`。宿主按 50 递增 `home` 和 `browse` 的 `offset`。跨源搜索和本地歌单仍使用歌曲列表。
+
+哔哩哔哩 1.3.0 的首页读取全站推荐。登录后，`bangumi`、`drama` 和 `favorites` 分别读取追番、追剧和自建收藏夹。选集页支持按最新集倒序和定位到 B 站提供的上次观看集数。插件只读，不上报播放历史，不修改追番或收藏。受地区、会员权限或 DRM 限制时，以当前账号获准播放的内容为准。
 
 音乐源可在 `capabilities` 中声明 `video`。用户点击「看视频」时，宿主调用 `stream({ id, video: true })`。音画合一的视频返回 `{ url, referrer? }`，分离的 DASH 流返回 `{ url, audioUrl, referrer? }`，其中 `url` 是画面地址。宿主按同一套媒体域名权限校验两个地址。普通播放继续调用 `stream({ id })` 获取音频。
 

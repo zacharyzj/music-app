@@ -93,6 +93,33 @@ impl Location {
 }
 
 impl UiState {
+    pub(super) fn navigate(
+        &mut self,
+        ui: &AppWindow,
+        jobs: &mpsc::Sender<Job>,
+        generation: &AtomicU64,
+        index: i32,
+    ) {
+        let Some(n) = self.nav.get(index as usize).cloned() else {
+            return;
+        };
+        generation.fetch_add(1, Ordering::Relaxed);
+        self.clear_page(ui);
+        ui.set_nav_index(index);
+        ui.set_heading(n.title.into());
+        self.last = Request::new(&n.op, n.args);
+        ui.set_busy(true);
+        ui.set_show_settings(false);
+        ui.set_show_lyrics(false);
+        send(
+            jobs,
+            generation,
+            &self.source,
+            &self.last.op,
+            self.last.args.clone(),
+        );
+    }
+
     pub(super) fn open_source(
         &mut self,
         ui: &AppWindow,
@@ -162,6 +189,15 @@ impl UiState {
             self.last = location.page;
             self.page_tabs = location.tabs;
             self.resume_heartbeat = location.heartbeat;
+        }
+        if let Some(nav) = self.nav.get(ui.get_nav_index() as usize) {
+            ui.set_heading(nav.title.clone().into());
+        }
+        if ui.get_video_feed() {
+            ui.set_search_kind(0);
+            if self.last.op == "search" {
+                self.last.args["kind"] = json!("track");
+            }
         }
         ui.set_busy(true);
         let search = self.last.op == "search";

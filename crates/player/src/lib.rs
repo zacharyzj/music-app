@@ -147,7 +147,11 @@ fn log_failure(url: &str, reason: &str) {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs())
         .unwrap_or(0);
-    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
         use std::io::Write;
         let _ = writeln!(file, "{timestamp}\t{reason}\t{target}");
     }
@@ -302,7 +306,11 @@ unsafe fn run(
             if let Some(parent) = path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            set(h, CString::new("msg-level")?.as_ptr(), CString::new("all=v")?.as_ptr());
+            set(
+                h,
+                CString::new("msg-level")?.as_ptr(),
+                CString::new("all=v")?.as_ptr(),
+            );
             if let Ok(value) = CString::new(path.to_string_lossy().as_ref()) {
                 set(h, CString::new("log-file")?.as_ptr(), value.as_ptr());
             }

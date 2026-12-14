@@ -170,6 +170,7 @@ impl Package {
                             | "tracksOnly"
                             | "readOnly"
                             | "video"
+                            | "videoFeed"
                             | "heartbeat"
                             | "cloudUpload"
                     )

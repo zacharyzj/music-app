@@ -499,7 +499,7 @@ impl UiState {
         ui.set_online_sources(ModelRc::new(VecModel::from(choices)));
         ui.set_online_index(0);
         ui.set_search_page(true);
-        ui.set_can_filter(kind == "track");
+        ui.set_can_filter(kind == "track" && !ui.get_video_feed());
         ui.set_can_download(search.sources.iter().any(|s| s.downloads));
         ui.set_page_account_actions(search.sources.iter().any(|s| s.likes));
         ui.set_heading(if self.source == "local" {
@@ -674,7 +674,12 @@ fn send(tx: &mpsc::Sender<Job>, generation: &AtomicU64, source: &str, op: &str, 
         generation: generation.load(Ordering::Relaxed),
     });
 }
+fn video_feed(state: &UiState) -> bool {
+    has_capability(&state.plugins, &state.source, "videoFeed")
+        && has_capability(&state.plugins, &state.source, "video")
+}
 fn show_nav(ui: &AppWindow, state: &UiState) {
+    ui.set_video_feed(video_feed(state));
     ui.set_nav(ModelRc::new(VecModel::from(
         state
             .nav
@@ -709,19 +714,21 @@ fn show_page_navigation(ui: &AppWindow, state: &mut UiState, links: Vec<Navigati
             matches!((base,page),(Some(base),Some((current,offset))) if base==current && !offset.is_empty() && offset.bytes().all(|b|b.is_ascii_digit()))
         }));
     ui.set_page_tab_index(active.map_or(-1, |i| i as i32));
-    ui.set_page_tabs(if active.is_some() {
-        ModelRc::new(VecModel::from(
-            state
-                .page_tabs
-                .iter()
-                .map(|n| Nav {
-                    title: n.title.clone().into(),
-                })
-                .collect::<Vec<_>>(),
-        ))
-    } else {
-        ModelRc::default()
-    });
+    ui.set_page_tabs(
+        if active.is_some() && (!ui.get_video_feed() || state.page_tabs.len() > 1) {
+            ModelRc::new(VecModel::from(
+                state
+                    .page_tabs
+                    .iter()
+                    .map(|n| Nav {
+                        title: n.title.clone().into(),
+                    })
+                    .collect::<Vec<_>>(),
+            ))
+        } else {
+            ModelRc::default()
+        },
+    );
     state.page_links = links
         .into_iter()
         .filter(|n| {
@@ -1057,17 +1064,7 @@ pub fn run_at(root: PathBuf) -> Result<()> {
     let genr = generation.clone();
     ui.on_navigate(move |i| {
         if let Some(ui) = weak.upgrade() {
-            let mut s = st.borrow_mut();
-            if let Some(n) = s.nav.get(i as usize).cloned() {
-                s.clear_page(&ui);
-                ui.set_nav_index(i);
-                genr.fetch_add(1, Ordering::Relaxed);
-                s.last = Request::new(&n.op, n.args);
-                ui.set_busy(true);
-                ui.set_show_settings(false);
-                ui.set_show_lyrics(false);
-                send(&job, &genr, &s.source, &s.last.op, s.last.args.clone());
-            }
+            st.borrow_mut().navigate(&ui, &job, &genr, i);
         }
     });
     let weak = ui.as_weak();
@@ -1095,12 +1092,18 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                 "details" if item.kind == "track" => {
                     s.open_track_details(&ui, &job, item);
                 }
-                "open" | "video" if item.kind == "track" => {
+                "open" | "watch" | "video" if item.kind == "track" => {
                     let video = action == "video";
                     if !playable(&item, &s.plugins)
-                        || (video && !has_capability(&s.plugins, &item.key.source, "video"))
+                        || (action != "open" && !has_capability(&s.plugins, &item.key.source, "video"))
                     {
                         return;
+                    }
+                    if action == "watch" {
+                        ui.set_show_lyrics(true);
+                        if s.loaded.as_ref() == Some(&item.key) {
+                            return;
+                        }
                     }
                     if !video && s.on_heartbeat_page(&ui) {
                         s.start_heartbeat(&ui, &job, &pc, Some(&item.key));
@@ -1116,7 +1119,13 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                     genr.fetch_add(1, Ordering::Relaxed);
                     s.clear_page(&ui);
                     s.page_source = item.key.source.clone();
-                    s.last = Request::new(&item.kind, json!({"id":item.key.id}));
+                    let args = if item.kind == "browse" {
+                        json!({"page":item.key.id})
+                    } else {
+                        json!({"id":item.key.id})
+                    };
+                    s.last = Request::new(&item.kind, args);
+                    ui.set_heading(item.title.into());
                     ui.set_busy(true);
                     send(
                         &job,
@@ -1377,6 +1386,15 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                 ui.set_show_lyrics(false);
                 send(&job, &genr, &s.source, &s.last.op, s.last.args.clone());
             }
+            "retry-page"
+                if ui.get_video_feed() && matches!(s.last.op.as_str(), "home" | "browse") =>
+            {
+                genr.fetch_add(1, Ordering::Relaxed);
+                ui.set_busy(true);
+                ui.set_has_error(false);
+                send(&job, &genr, &s.page_source, &s.last.op, s.last.args.clone());
+            }
+            "more" if ui.get_busy() || !ui.get_more() => {}
             "more" if s.online.is_some() => {
                 s.request_pages(&job, &genr, ui.get_can_filter() && ui.get_guest_only());
                 s.show_search(&ui);
@@ -1458,6 +1476,9 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                 ui.set_account_name("登录".into());
                 s.account_avatar = None;
                 ui.set_account_avatar(slint::Image::default());
+                if ui.get_video_feed() {
+                    s.navigate(&ui, &job, &genr, 0);
+                }
             }
             _ => {}
         }
@@ -1651,6 +1672,10 @@ pub fn run_at(root: PathBuf) -> Result<()> {
             let mut s = st.borrow_mut();
             if let Some(n) = s.page_links.get(i as usize).cloned() {
                 genr.fetch_add(1, Ordering::Relaxed);
+                if ui.get_video_feed() {
+                    s.clear_page(&ui);
+                    ui.set_heading(n.title.into());
+                }
                 s.last = Request::new(&n.op, n.args);
                 ui.set_busy(true);
                 ui.set_show_lyrics(false);
@@ -2158,7 +2183,9 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                                         login::clear(&ui);
                                         ui.set_show_login(false);
                                         send(&job, &genr, &s.source, "account", json!({}));
-                                        if s.last.op == "liked" {
+                                        if ui.get_video_feed() && matches!(s.last.op.as_str(), "home" | "browse") {
+                                            s.navigate(&ui, &job, &genr, ui.get_nav_index());
+                                        } else if s.last.op == "liked" {
                                             send(&job, &genr, &s.source, "liked", json!({}));
                                         } else {
                                             s.request_likes(&job, &genr, &s.items);
@@ -2170,6 +2197,7 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                         }
                         "plugins" => {
                             let old_source = s.source.clone();
+                            let old_feed = ui.get_video_feed();
                             s.plugins = serde_json::from_value(v).unwrap_or_default();
                             if !has_capability(&s.plugins, "netease", "heartbeat") {
                                 s.stop_heartbeat(&ui);
@@ -2192,7 +2220,8 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                                     send(&job, &genr, &s.source, "search", s.last.args.clone());
                                 }
                             }
-                            if s.source != old_source || !s.sources.contains(&s.page_source) {
+                            if s.source != old_source || !s.sources.contains(&s.page_source)
+                                || old_feed != video_feed(&s) {
                                 let source = s.source.clone();
                                 s.open_source(&ui, &job, &genr, &source, None);
                             }
@@ -2637,10 +2666,11 @@ pub fn run_at(root: PathBuf) -> Result<()> {
             }
             if std::env::var_os("MUSIC_API_CAPTURE_PLAY").is_some() {
                 let play_window = ui.as_weak();
+                let watch = std::env::var("MUSIC_API_CAPTURE_SCREEN").as_deref() == Ok("watch");
                 slint::Timer::single_shot(Duration::from_secs(6), move || {
                     if let Some(ui) = play_window.upgrade() {
-                        ui.invoke_set_player_volume(5.0);
-                        ui.invoke_row_action(0, "open".into());
+                        ui.invoke_set_player_volume(if watch { 0.0 } else { 5.0 });
+                        ui.invoke_row_action(0, if watch { "watch" } else { "open" }.into());
                     }
                 });
             }

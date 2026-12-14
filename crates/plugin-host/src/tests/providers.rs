@@ -1,4 +1,5 @@
 use super::*;
+mod bilibili_feed;
 mod live;
 mod qishui;
 mod wechat;
