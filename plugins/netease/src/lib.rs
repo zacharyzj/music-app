@@ -182,6 +182,7 @@ fn item(x: &Value, kind: &str) -> Item {
         kind: kind.into(),
         title: text(x, "name"),
         section: String::new(),
+        video_menu: String::new(),
         compact: false,
         subtitle: if artist.is_empty() {
             text(&x["creator"], "nickname")
