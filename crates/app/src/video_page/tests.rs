@@ -317,3 +317,79 @@ fn inline_frames_reach_slint_and_follow_the_original_audio_clock() -> Result<()>
     pc.send(Command::Quit)?;
     Ok(())
 }
+
+#[test]
+fn video_menu_keeps_the_selected_target_and_ignores_closed_menus() -> Result<()> {
+    let _clock = crate::test_ui::test_clock()?;
+    let ui = AppWindow::new()?;
+    let mut s = state()?;
+    s.plugins[0].0.capabilities.push("videoMenu".into());
+    let mut video = track("video-source");
+    video.key.id = "BV123456789a".into();
+    video.video_menu = "收藏".into();
+    s.items.push(video);
+    let mut episode = track("video-source");
+    episode.key.id = "ep91".into();
+    episode.video_menu = "标记状态".into();
+    s.now_playing = Some(episode);
+    let s = Rc::new(RefCell::new(s));
+    let (tx, rx) = mpsc::channel();
+    video_menu::install(&ui, s.clone(), tx);
+    ui.invoke_open_video_menu(0);
+    let first = rx.try_recv()?;
+    assert_eq!(first.request.args["track"]["id"], "BV123456789a");
+    ui.invoke_choose_video_menu(-1);
+    assert!(!ui.get_show_video_menu());
+    ui.invoke_open_video_menu(-1);
+    let current = rx.try_recv()?;
+    assert_eq!(current.request.args["track"]["id"], "ep91");
+    s.borrow_mut().video_menu.finish(
+        &ui,
+        reply(first, Ok(json!([{"id":"folder:1","title":"收藏夹"}]))),
+    );
+    assert_eq!(ui.get_video_choices().row_count(), 0);
+    s.borrow_mut().video_menu.finish(
+        &ui,
+        reply(
+            current,
+            Ok(json!([
+                {"id":"status:2","title":"在看","selected":true},
+                {"id":"status:3","title":"看过"}
+            ])),
+        ),
+    );
+    assert_eq!(ui.get_video_choices().row_count(), 2);
+    ui.invoke_choose_video_menu(0);
+    assert!(rx.try_recv().is_err());
+    ui.invoke_choose_video_menu(1);
+    let write = rx.try_recv()?;
+    assert_eq!(write.request.op, "menuAction");
+    assert_eq!(
+        write.request.args,
+        json!({"id":"status:3","track":{"id":"ep91"}})
+    );
+    assert!(!ui.get_show_video_menu());
+    ui.invoke_choose_video_menu(1);
+    assert!(rx.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn video_status_tab_stays_selected_after_loading_more() -> Result<()> {
+    let _clock = crate::test_ui::test_clock()?;
+    let ui = AppWindow::new()?;
+    ui.set_video_feed(true);
+    let mut s = state()?;
+    s.page_tabs = ["bangumi", "bangumi:s1", "bangumi:s2", "bangumi:s3"]
+        .map(|page| Navigation {
+            op: "browse".into(),
+            title: page.into(),
+            args: json!({"page":page}),
+        })
+        .to_vec();
+    s.last = Request::new("browse", json!({"page":"bangumi:s3","offset":50}));
+    show_page_navigation(&ui, &mut s, vec![]);
+    assert_eq!(ui.get_page_tabs().row_count(), 4);
+    assert_eq!(ui.get_page_tab_index(), 3);
+    Ok(())
+}

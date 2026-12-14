@@ -171,6 +171,7 @@ impl Package {
                             | "readOnly"
                             | "video"
                             | "videoFeed"
+                            | "videoMenu"
                             | "heartbeat"
                             | "cloudUpload"
                     )

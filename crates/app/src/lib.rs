@@ -22,6 +22,7 @@ mod test_ui;
 #[cfg(not(target_os = "android"))]
 mod tray;
 mod updates;
+mod video_menu;
 mod video_page;
 #[cfg(windows)]
 mod window_behavior;
@@ -119,6 +120,7 @@ struct UiState {
     // Present while advancing the queue. Failed sources can be tried again after a song plays.
     failed_queue_tracks: Option<HashSet<ResourceKey>>,
     video_page: video_page::VideoPage,
+    video_menu: video_menu::VideoMenu,
 }
 fn has_capability(plugins: &[(Manifest, bool)], id: &str, cap: &str) -> bool {
     plugins
@@ -178,6 +180,7 @@ impl UiState {
             play_generation: 0,
             failed_queue_tracks: None,
             video_page: Default::default(),
+            video_menu: Default::default(),
         }
     }
 
@@ -594,6 +597,7 @@ fn row(t: &Item, plugins: &[(Manifest, bool)]) -> Row {
         },
         recommended: t.heartbeat_recommendation,
         show_video: t.kind == "track" && has_capability(plugins, &t.key.source, "video"),
+        video_menu: video_menu::label(t, plugins),
         show_download: false,
         account_actions: true,
         liked: false,
@@ -705,7 +709,11 @@ fn show_page_navigation(ui: &AppWindow, state: &mut UiState, links: Vec<Navigati
         }];
         state.page_tabs.extend(links.iter().cloned());
     }
-    let active = state.page_tabs.iter().position(|tab|tab.op == state.last.op && tab.args == state.last.args)
+    let mut args = state.last.args.clone();
+    if let Some(args) = args.as_object_mut() {
+        args.remove("offset");
+    }
+    let active = state.page_tabs.iter().position(|tab|tab.op == state.last.op && tab.args == args)
         .or_else(||state.page_tabs.iter().position(|tab| {
             // Keep the same view selected when a plugin's :0 page advances.
             if tab.op != "browse" || state.last.op != "browse" {return false;}
@@ -800,6 +808,8 @@ fn play(
     }
     ui.set_video_ended(false);
     ui.set_current_has_video(has_capability(&state.plugins, &item.key.source, "video"));
+    ui.set_current_video_menu(video_menu::label(&item, &state.plugins));
+    state.video_menu.close(ui);
     ui.set_video_frame(slint::Image::default());
     if kind == PlayKind::Video {
         ui.set_show_lyrics(false);
@@ -1072,6 +1082,7 @@ pub fn run_at(root: PathBuf) -> Result<()> {
     let job = tx.clone();
     let genr = generation.clone();
     let pc = ptx.clone();
+    video_menu::install(&ui, state.clone(), tx.clone());
     ui.on_row_action(move |i, action| {
         if let Some(ui) = weak.upgrade() {
             let mut s = st.borrow_mut();
@@ -1695,6 +1706,12 @@ pub fn run_at(root: PathBuf) -> Result<()> {
             }
             if let Some(n) = s.page_tabs.get(i as usize).cloned() {
                 genr.fetch_add(1, Ordering::Relaxed);
+                if ui.get_video_feed() {
+                    let tabs = ui.get_page_tabs();
+                    s.clear_page(&ui);
+                    ui.set_page_tab_index(i);
+                    ui.set_page_tabs(tabs);
+                }
                 if let Some(index) = s.nav.iter().position(|v| v.op == n.op && v.args == n.args) {
                     ui.set_nav_index(index as i32);
                 }
@@ -1814,6 +1831,10 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                 }
             }
             while let Ok(reply) = out_rx.try_recv() {
+                if matches!(reply.op.as_str(), "trackMenu" | "menuAction") {
+                    s.video_menu.finish(&ui, reply);
+                    continue;
+                }
                 if reply.op == "resolve" && reply.args["inline"].is_u64() {
                     s.finish_video_page(&ui, reply, &pc, settings.get());
                     continue;
@@ -2268,6 +2289,8 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                             let mut links: Vec<Navigation> =
                                 serde_json::from_value(v["links"].clone()).unwrap_or_default();
                             links.retain(|n| n.op == "browse");
+                            let tabs: Vec<Navigation> =
+                                serde_json::from_value(v["tabs"].clone()).unwrap_or_default();
                             let heartbeat_id = v["heartbeatPlaylistId"].clone();
                             if let Ok(mut page) = serde_json::from_value::<Page>(v) {
                                 if reply.source != s.page_source
@@ -2313,6 +2336,9 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                                         .find(|(m, _)| m.id == reply.source)
                                         .is_none_or(|(m, _)| m.supports_likes()),
                                 );
+                                if ui.get_video_feed() && reply.op == "browse" {
+                                    s.page_tabs = tabs.into_iter().filter(|n| n.op == "browse").collect();
+                                }
                                 show_page_navigation(&ui, &mut s, links);
                                 ui.set_album_detail(reply.op == "album" && reply.source != "local");
                                 ui.set_home_page(reply.op == "home");

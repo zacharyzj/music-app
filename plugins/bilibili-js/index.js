@@ -1,4 +1,5 @@
-import { API, BV, SITE, jsonRequest, mediaUrl, session } from "./client.js";
+import { API, EPISODE, VIDEO, SITE, jsonRequest, mediaUrl, session } from "./client.js";
+export {trackMenu, menuAction} from "./menu.js";
 export {account, signIn, signOut} from "./account.js";
 export {home, browse, search} from "./browse.js";
 
@@ -32,18 +33,21 @@ async function playback(id, video) {
   if (typeof id !== "string") throw new Error("无效的视频编号");
   const cookies = session();
   let referrer, path, params;
-  if (/^ep[1-9]\d{0,17}$/.test(id)) {
+  if (EPISODE.test(id)) {
     referrer = SITE + "bangumi/play/" + id;
     path = "/pgc/player/web/playurl";
     params = new URLSearchParams({ep_id:id.slice(2), fnval:16});
   } else {
-    if (!BV.test(id)) throw new Error("无效的哔哩哔哩 BV 号");
-    referrer = SITE + "video/" + id + "/";
-    const view = await jsonRequest(API + "/x/web-interface/view?bvid=" + id, {cookies, referrer});
-    const cid = view.data?.pages?.[0]?.cid || view.data?.cid;
+    const match = VIDEO.exec(id);
+    if (!match) throw new Error("无效的哔哩哔哩 BV 号");
+    const [, bvid, part] = match;
+    referrer = SITE + "video/" + bvid + "/";
+    const view = await jsonRequest(API + "/x/web-interface/view?bvid=" + bvid, {cookies, referrer});
+    const cid = part ? view.data?.pages?.find(p => String(p.cid) === part)?.cid
+      : view.data?.pages?.[0]?.cid || view.data?.cid;
     if (!cid) throw new Error("这个视频没有可播放的分 P");
     path = "/x/player/playurl";
-    params = new URLSearchParams({bvid:id, cid, fnval:16});
+    params = new URLSearchParams({bvid, cid, fnval:16});
   }
   if (video) {
     params.set("qn", "127");

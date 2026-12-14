@@ -286,6 +286,8 @@ impl Workers {
                     | "signOut"
                     | "settings"
                     | "isLiked"
+                    | "trackMenu"
+                    | "menuAction"
             ),
             "音乐源不能调用应用管理操作"
         );
@@ -385,6 +387,13 @@ impl Workers {
             let (id, added) = db.import_playlist(args["target"].as_str(), name, &page.items)?;
             let missing: Vec<_> = page.items.into_iter().filter(|t| t.unavailable).collect();
             return Ok(json!({"id":id,"added":added,"missing":missing}));
+        }
+        if matches!(op, "trackMenu" | "menuAction") {
+            let m = manifest(&bytes)?;
+            ensure!(
+                m.id == source && m.capabilities.iter().any(|c| c == "videoMenu"),
+                "当前插件不支持视频菜单"
+            );
         }
         if op == "heartbeat" {
             ensure!(

@@ -21,6 +21,8 @@ pub struct Item {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub search_aliases: Vec<String>,
     pub subtitle: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub video_menu: String,
     pub cover: String,
     pub duration_ms: u64,
     pub unavailable: bool,

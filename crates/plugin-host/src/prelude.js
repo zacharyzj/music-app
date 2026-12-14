@@ -41,7 +41,7 @@ globalThis.__tick=()=>{const now=Date.now();for(const [id,t] of [...timers])if(t
 globalThis.__results=Object.create(null);
 
 const coverUrl=x=>typeof x==='string'&&/^https:\/\//i.test(x)?x:'';
-const item=(x,kind,source)=>({key:{source,id:String(x.id??'')},kind,title:x.name||'',search_aliases:Array.isArray(x.searchAliases)?x.searchAliases.filter(s=>typeof s==='string'):undefined,license:x.license||'',subtitle:(x.artists||[]).map(a=>a.name).join(' / ')||x.owner||'',cover:coverUrl(x.imageUrl||x.album?.imageUrl),duration_ms:x.duration||0,unavailable:!!x.unavailable,downloadable:typeof x.downloadable==='boolean'?x.downloadable:undefined,album:x.album?.name||'',artist:(x.artists||[]).map(a=>a.name).join(' / ')});
+const item=(x,kind,source)=>({key:{source,id:String(x.id??'')},kind,video_menu:typeof x.videoMenu==='string'?x.videoMenu:undefined,title:x.name||'',search_aliases:Array.isArray(x.searchAliases)?x.searchAliases.filter(s=>typeof s==='string'):undefined,license:x.license||'',subtitle:(x.artists||[]).map(a=>a.name).join(' / ')||x.owner||'',cover:coverUrl(x.imageUrl||x.album?.imageUrl),duration_ms:x.duration||0,unavailable:!!x.unavailable,downloadable:typeof x.downloadable==='boolean'?x.downloadable:undefined,album:x.album?.name||'',artist:(x.artists||[]).map(a=>a.name).join(' / ')});
 const plural={track:'tracks',album:'albums',artist:'artists',playlist:'playlists'};
 globalThis.__dispatch=async(op,args,source)=>{
   const p=globalThis.__plugin;
@@ -65,7 +65,8 @@ globalThis.__dispatch=async(op,args,source)=>{
   }else if(v?.sections){for(const s of v.sections)add(s);offset=0;}
   else {add(v);if(op==='album')title=v.album?.name||title;else if(op==='artist')title=v.artist?.name||title;else if(op==='playlist')title=v.name||title;}
   const heartbeatPlaylistId=(op==='liked'||op==='playlist') ? v?.heartbeatPlaylistId : undefined;
-  return {title,items,links,more,offset,heartbeatPlaylistId};
+  const tabs=v?.tabs?.map(x=>({title:x.title||'',op:'browse',args:{page:x.page||''}}));
+  return {title,items,links,tabs,more,offset,heartbeatPlaylistId};
 };
 globalThis.__start=(id,op,args,source)=>{
   __results[id]={pending:true};

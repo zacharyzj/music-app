@@ -1,21 +1,23 @@
 {
   "id": "bilibili",
   "name": "哔哩哔哩",
-  "version": "1.3.0",
-  "description": "刷全站推荐、搜索视频，扫码登录后看追番、追剧和收藏夹。支持选集、看视频和只听音频。",
+  "version": "1.4.0",
+  "description": "刷全站推荐、搜索视频，扫码登录后查看播放历史、收藏视频、筛选和标记追番追剧状态。支持选集、看视频和只听音频。",
   "main": "index.js",
   "playback": "stream",
   "capabilities": [
     "tracksOnly",
     "readOnly",
     "video",
-    "videoFeed"
+    "videoFeed",
+    "videoMenu"
   ],
   "searchPageSize": 20,
   "navigation": [
     {"title": "追番", "page": "bangumi"},
     {"title": "追剧", "page": "drama"},
     {"title": "收藏", "page": "favorites"},
+    {"title": "播放历史", "page": "history"},
     {"title": "音乐", "page": "音乐现场"}
   ],
   "permissions": {

@@ -28,7 +28,7 @@ fn recommendations_are_general_paginated_and_refreshable() -> Result<()> {
             .iter()
             .map(|n| n.title.as_str())
             .collect::<Vec<_>>(),
-        ["为你推荐", "追番", "追剧", "收藏", "音乐"]
+        ["为你推荐", "追番", "追剧", "收藏", "播放历史", "音乐"]
     );
     let first = json!({"goto":"av","bvid":"BV123456789a","title":"旅行 &amp; 摄影","owner":{"name":"旅行者"},"duration":125,"pic":"//i0.hdslb.com/cover.jpg"});
     let second = json!({"goto":"av","bvid":"BV123456789b","title":"物理实验"});
@@ -224,6 +224,7 @@ fn account_pages_require_current_login_and_playback_respects_access() -> Result<
         "bangumi",
         "drama",
         "favorites",
+        "history",
         "favorites:123",
         "drama:123",
     ] {
@@ -316,5 +317,152 @@ fn live_guest_feed_and_episode() -> Result<()> {
         items.len(),
         more["items"].as_array().unwrap().len()
     );
+    Ok(())
+}
+
+#[test]
+fn status_tabs_filter_on_the_server_and_preserve_the_return_page() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut fixture = json!({
+        "https://api.bilibili.com/pgc/view/web/season?season_id=77":
+            {"code":0,"result":{"episodes":[{"id":99,"title":"第1集"}]}}
+    });
+    for kind in [1, 2] {
+        for status in 1..=3 {
+            fixture[format!("{FOLLOW}?type={kind}&vmid=42&pn=2&ps=20&follow_status={status}")] =
+                json!({"code":0,"data":{"total":21,"list":[{"season_id":77,"title":"作品"}]}});
+        }
+    }
+    let mut s = signed_in(dir.path(), fixture)?;
+    for section in ["bangumi", "drama"] {
+        for i in 1..=3 {
+            let page = format!("{section}:s{i}");
+            let list = s.call(Request::new("browse", json!({"page":page,"offset":50})))?;
+            assert_eq!(list["more"], false);
+            let tabs = list["tabs"].as_array().unwrap();
+            assert_eq!(
+                tabs.iter()
+                    .map(|t| t["title"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                ["全部", "想看", "在看", "看过"]
+            );
+            assert_eq!(tabs[0]["args"]["page"], section);
+            assert_eq!(tabs[i]["args"]["page"], page);
+            let show = s.call(Request::new(
+                "browse",
+                json!({"page":list["items"][0]["key"]["id"]}),
+            ))?;
+            assert_eq!(show["links"][0]["args"]["page"], page);
+            assert_eq!(show["items"][0]["video_menu"], "标记状态");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn history_follows_cursor_and_plays_the_recorded_part_or_episode() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let history = "https://api.bilibili.com/x/web-interface/history/cursor";
+    let mut s = signed_in(
+        dir.path(),
+        json!({
+            (format!("{history}?ps=20")):{"code":0,"_expectCookie":"SESSDATA=user","data":{
+                "cursor":{"max":70,"business":"pgc","view_at":100},
+                "list":[
+                    {"title":"旅行","author_name":"UP","duration":240,"progress":72,"history":{"business":"archive","bvid":"BV123456789a","page":2,"cid":32}},
+                    {"title":"文章","history":{"business":"article"}},
+                    {"title":"番剧","long_title":"第2话","progress":-1,"history":{"business":"pgc","epid":91}}
+                ]}},
+            (format!("{history}?ps=20&max=70&business=pgc&view_at=100")):{"code":0,"data":{
+                "cursor":{"max":70,"business":"pgc","view_at":100},
+                "list":[{"title":"新年","history":{"business":"archive","bvid":"BV123456789b"}}]}},
+            "https://api.bilibili.com/x/web-interface/view?bvid=BV123456789a":
+                {"code":0,"data":{"pages":[{"cid":31},{"cid":32}]}},
+            "https://api.bilibili.com/x/player/playurl?bvid=BV123456789a&cid=32&fnval=16":
+                {"code":0,"data":{"durl":[{"url":"https://up.bilivideo.com/part2"}]}}
+        }),
+    )?;
+    let page = s.call(Request::new("browse", json!({"page":"history"})))?;
+    assert_eq!(page["more"], true);
+    let rows = page["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["video_menu"], "收藏");
+    assert_eq!(rows[0]["subtitle"], "看到 1:12 · UP");
+    assert_eq!(rows[1]["key"]["id"], "ep91");
+    assert_eq!(rows[1]["subtitle"], "已看完");
+    let stream = s.call(Request::new("stream", json!({"id":rows[0]["key"]["id"]})))?;
+    assert_eq!(stream["url"], "https://up.bilivideo.com/part2");
+    let next = s.call(Request::new(
+        "browse",
+        json!({"page":"history","offset":50}),
+    ))?;
+    assert_eq!(next["items"][0]["key"]["id"], "BV123456789b");
+    assert_eq!(next["more"], false);
+    Ok(())
+}
+
+fn writable(path: &Path, mut fixture: Value) -> Result<Session> {
+    fixture[NAV] = json!({"code":0,"data":{"isLogin":true,"mid":42}});
+    let s = bilibili(path);
+    s.host
+        .borrow_mut()
+        .storage
+        .set("session", json!({"SESSDATA":"user","bili_jct":"token"}))?;
+    s.host.borrow_mut().fixture = Some(fixture);
+    Ok(s)
+}
+
+#[test]
+fn video_favorite_uses_selected_folder_and_rejects_replays() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut s = writable(
+        dir.path(),
+        json!({
+            "https://api.bilibili.com/x/web-interface/view?bvid=BV123456789a":{"code":0,"data":{"aid":123}},
+            "https://api.bilibili.com/x/v3/fav/folder/created/list-all?up_mid=42&type=2&rid=123":
+                {"code":0,"data":{"list":[{"id":56,"title":"默认","fav_state":1},{"id":78,"title":"备选","fav_state":0}]}},
+            "https://api.bilibili.com/x/v3/fav/resource/deal":{"code":0,"_expectForm":"rid=123&type=2&add_media_ids=78&csrf=token"}
+        }),
+    )?;
+    let track = json!({"id":"BV123456789a:32"});
+    let open = || Request::new("trackMenu", json!({"track":track}));
+    let menu = s.call(open())?;
+    assert_eq!(menu[0]["selected"], true);
+    let select = |i: usize| Request::new("menuAction", json!({"track":track,"id":menu[i]["id"]}));
+    assert!(s.call(select(0)).is_err());
+    s.call(open())?;
+    assert_eq!(s.call(select(1))?["message"], "已收藏至「备选」");
+    assert!(s.call(select(1)).is_err());
+    s.call(open())?;
+    s.call(Request::new("signOut", json!({})))?;
+    assert!(s.call(select(1)).is_err());
+    Ok(())
+}
+
+#[test]
+fn episode_menu_marks_the_season_or_cancels_follow_and_propagates_errors() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut s = writable(
+        dir.path(),
+        json!({
+            "https://api.bilibili.com/pgc/view/web/season?ep_id=91":
+                {"code":0,"result":{"type":5,"season_id":77,"user_status":{"follow":1,"follow_status":2}}},
+            "https://api.bilibili.com/pgc/web/follow/status/update":{"responses":[
+                {"code":0,"_expectForm":"season_id=77&status=3&csrf=token"},
+                {"code":-101,"_expectForm":"season_id=77&status=1&csrf=token"}]},
+            "https://api.bilibili.com/pgc/web/follow/del":{"code":0,"_expectForm":"season_id=77&csrf=token"}
+        }),
+    )?;
+    let track = json!({"id":"ep91"});
+    let open = || Request::new("trackMenu", json!({"track":track}));
+    let menu = s.call(open())?;
+    assert_eq!(menu[1]["selected"], true);
+    assert_eq!(menu[3]["title"], "取消追剧");
+    let select = |i: usize| Request::new("menuAction", json!({"track":track,"id":menu[i]["id"]}));
+    assert_eq!(s.call(select(2))?["message"], "已标记为看过");
+    s.call(open())?;
+    assert!(s.call(select(0)).unwrap_err().to_string().contains("登录"));
+    s.call(open())?;
+    assert_eq!(s.call(select(3))?["message"], "已取消追剧");
     Ok(())
 }
