@@ -370,6 +370,10 @@ fn netease_heartbeat_mixes_owned_favorites_with_playable_new_tracks() {
         assert_eq!(item["heartbeat_recommendation"], i % 2 == 0);
         assert_eq!(item["key"]["source"], "netease");
     }
+    let mut only = mix("10");
+    only.args["recommendationsOnly"] = json!(true);
+    let recommendations = s.call(only).unwrap();
+    assert_eq!(recommendations["items"], json!([items[0], items[2]]));
     s.host.borrow_mut().fixture.as_mut().unwrap()["playmode/intelligence/list"] =
         json!({"data":[]});
     let empty = s

@@ -261,7 +261,7 @@ export async function liked({ offset = 0 }) {
   return { title, tracks: await details(ids.slice(start, start + PAGE)), more: start + PAGE < ids.length, heartbeatPlaylistId: playlistId };
 }
 
-export async function heartbeat({ playlistId, currentId, recent = [] }) {
+export async function heartbeat({ playlistId, currentId, recent = [], recommendationsOnly = false }) {
   const order = await likedOrder();
   if (!order.playlistId || order.playlistId !== playlistId) fail("unsupported", "心动模式只适用于当前账号喜欢的歌曲");
   const liked = new Set(order.ids);
@@ -291,8 +291,8 @@ export async function heartbeat({ playlistId, currentId, recent = [] }) {
     if (picks.length === 5) break;
   }
 
-  // Sample across the whole favorite playlist, including pages the user has not opened.
-  const pool = !fresh.length && picks.length ? [...liked] : fresh;
+  // Older players expect the plugin to supply both favorites and recommendations.
+  const pool = recommendationsOnly ? [] : !fresh.length && picks.length ? [...liked] : fresh;
   const favorites = [];
   while (pool.length && favorites.length < 5) {
     const i = Math.floor(Math.random() * pool.length);

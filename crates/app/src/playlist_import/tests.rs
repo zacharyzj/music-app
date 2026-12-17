@@ -366,7 +366,7 @@ fn imports_with_installed_plugins_and_only_replaces_after_manual_selection() -> 
     let (cover_tx, _) = mpsc::sync_channel(2);
     prepare_items(&mut items, &s.plugins, "local", &cover_tx, 0);
     s.items = items.clone();
-    s.replace_queue_from_page();
+    s.replace_queue_from_page(None);
     assert_eq!(s.queue.items.len(), 2);
     play(
         &ui,
@@ -396,7 +396,7 @@ fn imports_with_installed_plugins_and_only_replaces_after_manual_selection() -> 
     assert!(dispatch.try_recv().is_err());
     s.queue.index = Some(0);
     assert!(s.advance_available(true).is_none());
-    s.replace_queue_from_page();
+    s.replace_queue_from_page(None);
     assert_eq!(s.queue.items.len(), 1);
     s.plugins[index].1 = true;
     s.update_rows(&ui);

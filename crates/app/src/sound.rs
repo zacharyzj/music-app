@@ -6,13 +6,19 @@ impl UiState {
         self.queue
             .advance_available(natural, rand::random(), |t| playable(t, &self.plugins))
     }
-    pub(super) fn replace_queue_from_page(&mut self) {
-        self.queue.items = self
+    pub(super) fn previous_available(&mut self) -> Option<Item> {
+        self.queue
+            .previous_available(|t| playable(t, &self.plugins))
+    }
+    pub(super) fn replace_queue_from_page(&mut self, selected: Option<&ResourceKey>) {
+        let items: Vec<_> = self
             .items
             .iter()
             .filter(|i| i.kind == "track" && playable(i, &self.plugins))
             .cloned()
             .collect();
+        let index = selected.and_then(|key| items.iter().position(|t| t.key == *key));
+        self.queue.replace(items, index, rand::random());
         self.queue.album_origin =
             (self.last.op == "album" && self.online.is_none() && !self.queue.items.is_empty())
                 .then(|| ResourceKey {
@@ -243,7 +249,7 @@ mod tests {
             ..Default::default()
         }];
         s.last = Request::new("album", json!({"id":"a"}));
-        s.replace_queue_from_page();
+        s.replace_queue_from_page(None);
         let mode = s.normalization();
         assert!(matches!(mode, Normalization::Album(_)));
         s.last = Request::new("liked", Value::Null);
@@ -255,7 +261,7 @@ mod tests {
         assert_eq!(s.normalization(), mode);
         s.queue.remove(0);
         assert_eq!(s.normalization(), Normalization::Track);
-        s.replace_queue_from_page();
+        s.replace_queue_from_page(None);
         assert_eq!(s.normalization(), Normalization::Track);
         s.queue = serde_json::from_value(json!({"items":[],"index":null})).unwrap();
         assert_eq!(s.normalization(), Normalization::Track);

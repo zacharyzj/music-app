@@ -1,12 +1,53 @@
 use super::*;
 use rand::seq::SliceRandom;
+use std::borrow::Cow;
 
 pub(super) struct Heartbeat {
     playlist: String,
-    favorites: Queue,
     pending: Option<u64>,
-    waiting_for_next: bool,
+    protect_next: bool,
     failed_tracks: u8,
+}
+
+impl Heartbeat {
+    // Only fill gaps after favorites, never between the current song and an explicit play-next.
+    fn slots(&self, queue: &Queue) -> Vec<usize> {
+        let Some(position) = queue.position() else {
+            return vec![];
+        };
+        let mut order = queue
+            .playback_order()
+            .enumerate()
+            .skip(position + usize::from(self.protect_next))
+            .peekable();
+        let mut slots = Vec::new();
+        while let Some((position, index)) = order.next() {
+            if !queue.items[index].heartbeat_recommendation
+                && order
+                    .peek()
+                    .is_none_or(|&(_, next)| !queue.items[next].heartbeat_recommendation)
+            {
+                slots.push(position + 1);
+                if slots.len() == 5 {
+                    break;
+                }
+            }
+        }
+        slots
+    }
+}
+
+fn keep_favorites(queue: &mut Queue) {
+    if let Some(index) = queue.index
+        && queue.items[index].heartbeat_recommendation
+    {
+        let previous = queue
+            .playback_order()
+            .take(queue.position().unwrap_or(0))
+            .rfind(|&i| !queue.items[i].heartbeat_recommendation);
+        queue.index = previous;
+    }
+    queue.retain(|t| !t.heartbeat_recommendation);
 }
 
 pub(super) fn playlist_id<'a>(
@@ -22,10 +63,13 @@ pub(super) fn playlist_id<'a>(
 }
 
 impl UiState {
-    pub(super) fn saved_queue(&self) -> &Queue {
-        self.heartbeat
-            .as_ref()
-            .map_or(&self.queue, |mix| &mix.favorites)
+    pub(super) fn saved_queue(&self) -> Cow<'_, Queue> {
+        if self.heartbeat.is_none() {
+            return Cow::Borrowed(&self.queue);
+        }
+        let mut queue = self.queue.clone();
+        keep_favorites(&mut queue);
+        Cow::Owned(queue)
     }
 
     pub(super) fn on_heartbeat_page(&self, ui: &AppWindow) -> bool {
@@ -56,7 +100,9 @@ impl UiState {
         } else {
             self.queue.cycle_playback_mode();
         }
+        self.queue.prepare_order(rand::random());
         ui.set_playback_mode(self.queue.playback_mode().into());
+        refresh_queue(ui, self);
         ui.invoke_notify_row(ui.get_playback_mode_name());
     }
 
@@ -80,8 +126,15 @@ impl UiState {
             .filter(|t| t.key.source == "netease" && t.kind == "track" && !t.unavailable)
             .cloned()
             .collect();
+        // The player bar already identifies the selected song while its stream is resolving.
+        let current = self.loaded.as_ref().or_else(|| {
+            self.resume
+                .as_ref()
+                .filter(|_| !self.previewing)
+                .map(|p| &p.item.key)
+        });
         let seed = selected
-            .or(self.loaded.as_ref())
+            .or(current)
             .and_then(|key| favorites.iter().find(|t| t.key == *key))
             .or_else(|| {
                 let current = self.queue.items.get(self.queue.index?)?;
@@ -90,72 +143,83 @@ impl UiState {
             .or_else(|| favorites.choose(&mut rand::thread_rng()))
             .cloned();
         let Some(seed) = seed else { return false };
-        let mut normal = self
-            .heartbeat
-            .take()
-            .map(|mix| mix.favorites)
-            .unwrap_or_else(|| std::mem::take(&mut self.queue));
-        normal.index = favorites.iter().position(|t| t.key == seed.key);
-        normal.items = favorites;
-        normal.album_origin = None;
+        let index = favorites.iter().position(|t| t.key == seed.key);
+        let seed_is_current = current == Some(&seed.key);
+        if self.queue.playback_mode() != PlaybackMode::Shuffle {
+            self.queue.toggle_shuffle();
+        }
+        // Entering from shuffle keeps the existing round, including the songs already played.
+        if selected.is_none()
+            && self
+                .queue
+                .items
+                .iter()
+                .map(|t| &t.key)
+                .eq(favorites.iter().map(|t| &t.key))
+        {
+            self.queue.index = index;
+            self.queue.prepare_order(rand::random());
+        } else {
+            self.queue.replace(favorites, index, rand::random());
+        }
+        if !seed_is_current && selected.is_none() {
+            self.queue.index = None;
+        }
         self.heartbeat = Some(Heartbeat {
             playlist,
-            favorites: normal,
             pending: None,
-            waiting_for_next: false,
+            protect_next: false,
             failed_tracks: 0,
         });
-        self.queue = Queue::default();
-        self.queue.items.push(seed.clone());
-        let seed_loaded = self.loaded.as_ref() == Some(&seed.key);
-        self.queue.index = (seed_loaded || selected.is_some()).then_some(0);
         ui.set_playback_mode(PlayerMode::Heartbeat);
         refresh_queue(ui, self);
-        if seed_loaded {
-            if selected.is_some() && !self.playing {
-                let _ = player.send(Command::Pause(false));
-                self.playing = true;
-                ui.set_playing(true);
-            }
-            self.request_heartbeat(jobs);
-        } else if selected.is_some() {
+        if selected.is_some() {
             play(ui, self, jobs, player, seed, PlayKind::Audio);
+        } else if seed_is_current {
+            self.request_heartbeat(jobs);
         }
         true
     }
 
     pub(super) fn stop_heartbeat(&mut self, ui: &AppWindow) -> bool {
-        let Some(mix) = self.heartbeat.take() else {
+        if self.heartbeat.take().is_none() {
             return false;
-        };
-        self.queue = mix.favorites;
+        }
+        keep_favorites(&mut self.queue);
         ui.set_playback_mode(self.queue.playback_mode().into());
         refresh_queue(ui, self);
         true
     }
 
-    pub(super) fn heartbeat_track(&mut self, item: &Item) {
+    pub(super) fn select_queue_track(&mut self, index: usize) {
+        self.queue.select_manually(index, rand::random());
         if let Some(mix) = self.heartbeat.as_mut() {
-            mix.waiting_for_next = false;
-            if let Some(index) = mix.favorites.items.iter().position(|t| t.key == item.key) {
-                mix.favorites.index = Some(index);
-            }
+            mix.pending = None;
+            mix.failed_tracks = 0;
+            let selected = self.queue.items[index].key.clone();
+            self.queue
+                .retain(|t| !t.heartbeat_recommendation || t.key == selected);
         }
     }
 
-    pub(super) fn advance_track(
-        &mut self,
-        natural: bool,
-        jobs: &mpsc::Sender<Job>,
-    ) -> Option<Item> {
-        let next = self.advance_available(natural);
-        if next.is_none()
-            && let Some(mix) = self.heartbeat.as_mut()
-        {
-            mix.waiting_for_next = true;
-            self.request_heartbeat(jobs);
+    pub(super) fn protect_heartbeat_next(&mut self, protect: bool) {
+        if let Some(mix) = self.heartbeat.as_mut() {
+            mix.protect_next = protect;
         }
-        next
+    }
+
+    pub(super) fn advance_track(&mut self, natural: bool) -> Option<Item> {
+        if let Some(mix) = self.heartbeat.as_mut()
+            && self
+                .queue
+                .next_index(natural, |t| playable(t, &self.plugins))
+                .is_none()
+        {
+            // Only favorites participate in the next shuffle round.
+            keep_favorites(&mut self.queue);
+            mix.pending = None;
+        }
+        self.advance_available(natural)
     }
 
     pub(super) fn request_heartbeat(&mut self, jobs: &mpsc::Sender<Job>) {
@@ -165,17 +229,29 @@ impl UiState {
         let Some(current) = self.queue.items.get(index) else {
             return;
         };
-        if mix.pending.is_some() || self.queue.items.len().saturating_sub(index + 1) > 2 {
+        if mix.pending.is_some() || mix.slots(&self.queue).is_empty() {
+            return;
+        }
+        let position = self.queue.position().unwrap();
+        let upcoming: Vec<_> = self
+            .queue
+            .playback_order()
+            .skip(position + 1)
+            .filter(|&i| self.queue.items[i].heartbeat_recommendation)
+            .take(3)
+            .collect();
+        if upcoming.len() > 2 {
             return;
         }
         let recent: Vec<_> = self
             .queue
-            .items
-            .iter()
+            .playback_order()
+            .take(position + 1)
             .rev()
-            .take(40)
+            .take(40 - upcoming.len())
             .rev()
-            .map(|t| &t.key.id)
+            .chain(upcoming)
+            .map(|i| &self.queue.items[i].key.id)
             .collect();
         self.heartbeat_generation += 1;
         let generation = self.heartbeat_generation;
@@ -184,7 +260,7 @@ impl UiState {
             source: "netease".into(),
             request: Request::new(
                 "heartbeat",
-                json!({"playlistId":mix.playlist,"currentId":current.key.id,"recent":recent}),
+                json!({"playlistId":mix.playlist,"currentId":current.key.id,"recent":recent,"recommendationsOnly":true}),
             ),
             generation,
         });
@@ -194,8 +270,6 @@ impl UiState {
         &mut self,
         ui: &AppWindow,
         reply: Reply,
-        jobs: &mpsc::Sender<Job>,
-        player: &mpsc::Sender<Command>,
         covers: &mpsc::SyncSender<covers::Cover>,
         page_generation: u64,
     ) {
@@ -206,50 +280,35 @@ impl UiState {
             return;
         }
         mix.pending = None;
-        let waiting = std::mem::take(&mut mix.waiting_for_next);
         let batch = reply
             .value
             .and_then(|v| serde_json::from_value::<Page>(v).map_err(|e| e.to_string()));
-        let failure = match batch {
-            Ok(mut page) => {
-                let upcoming = self.queue.index.map_or(0, |i| i + 1);
-                let mut queued: HashSet<_> = self
-                    .queue
-                    .items
-                    .iter()
-                    .skip(upcoming)
-                    .map(|t| t.key.id.clone())
-                    .collect();
-                page.items.retain(|t| {
-                    t.kind == "track"
-                        && !t.unavailable
-                        && !t.key.id.is_empty()
-                        && queued.insert(t.key.id.clone())
-                });
-                if page.items.is_empty() {
-                    Some("暂时没有新的可播曲目".to_owned())
-                } else {
-                    prepare_items(
-                        &mut page.items,
-                        &self.plugins,
-                        "netease",
-                        covers,
-                        page_generation,
-                    );
-                    self.queue.items.extend(page.items);
-                    refresh_queue(ui, self);
-                    None
-                }
-            }
-            Err(error) => Some(error),
-        };
-        if let Some(reason) = failure {
-            self.stop_heartbeat(ui);
-            ui.invoke_notify_row(format!("心动模式已返回喜欢的歌曲 · {reason}").into());
+        let Ok(mut page) = batch else { return };
+        let slots = mix.slots(&self.queue);
+        // Older plugins return random favorites as well. The player's shuffle owns their order.
+        let mut queued: HashSet<_> = self.queue.items.iter().map(|t| t.key.id.clone()).collect();
+        page.items.retain(|t| {
+            t.heartbeat_recommendation
+                && t.kind == "track"
+                && !t.unavailable
+                && !t.key.id.is_empty()
+                && queued.insert(t.key.id.clone())
+        });
+        page.items.truncate(slots.len());
+        if page.items.is_empty() {
+            return;
         }
-        if waiting && let Some(next) = self.advance_available(false) {
-            play(ui, self, jobs, player, next, PlayKind::Queue);
+        prepare_items(
+            &mut page.items,
+            &self.plugins,
+            "netease",
+            covers,
+            page_generation,
+        );
+        for (position, item) in slots.into_iter().zip(page.items).rev() {
+            self.queue.insert_shuffled(position, item);
         }
+        refresh_queue(ui, self);
     }
 
     pub(super) fn skip_failed_heartbeat_track(
@@ -268,7 +327,7 @@ impl UiState {
             return false;
         }
         ui.invoke_notify_row(format!("{reason} · 心动模式已跳过").into());
-        if let Some(next) = self.advance_track(false, jobs) {
+        if let Some(next) = self.advance_track(false) {
             play(ui, self, jobs, player, next, PlayKind::Audio);
         }
         true
@@ -277,12 +336,6 @@ impl UiState {
     pub(super) fn heartbeat_resolved(&mut self) {
         if let Some(mix) = self.heartbeat.as_mut() {
             mix.failed_tracks = 0;
-        }
-    }
-
-    pub(super) fn cancel_heartbeat_advance(&mut self) {
-        if let Some(mix) = self.heartbeat.as_mut() {
-            mix.waiting_for_next = false;
         }
     }
 }
@@ -312,6 +365,56 @@ mod tests {
 
     #[cfg(feature = "ui-smoke")]
     #[test]
+    fn switching_while_resolving_and_finishing_a_round_keep_the_favorites() -> Result<()> {
+        let _clock = crate::test_ui::test_clock()?;
+        let ui = AppWindow::new()?;
+        let plugin = serde_json::from_value(
+            json!({"id":"netease","abi":2,"name":"网易云","version":"1.4.1","capabilities":["heartbeat"],"network":[],"media":[]}),
+        )?;
+        let mut s = UiState::new(Queue::default(), Default::default(), vec![(plugin, true)]);
+        s.page_source = "netease".into();
+        s.items = ["1", "2"]
+            .map(|id| Item {
+                key: ResourceKey {
+                    source: "netease".into(),
+                    id: id.into(),
+                },
+                kind: "track".into(),
+                ..Default::default()
+            })
+            .to_vec();
+        ui.set_heartbeat_playlist_id("10".into());
+        let (jobs, requests) = mpsc::channel();
+        let (player, _commands) = mpsc::channel();
+        let (covers, _covers) = mpsc::sync_channel(2);
+        let song = s.items[1].clone();
+        s.queue.toggle_shuffle();
+        s.replace_queue_from_page(Some(&song.key));
+        play(&ui, &mut s, &jobs, &player, song, PlayKind::Audio);
+        assert!(s.loaded.is_none());
+        s.change_playback_mode(&ui, &jobs, &player, false);
+        let request = requests
+            .try_iter()
+            .find(|j| j.request.op == "heartbeat")
+            .unwrap();
+        assert_eq!(request.request.args["currentId"], "2");
+        assert_eq!(s.advance_track(false).unwrap().key.id, "1");
+        s.finish_heartbeat(&ui, Reply {
+            source:"netease".into(), op:"heartbeat".into(), args:Value::Null,
+            generation:request.generation,
+            value:Ok(json!({"items":[{"kind":"track","key":{"source":"netease","id":"9"},"heartbeat_recommendation":true}]})),
+        }, &covers, 1);
+        assert_eq!(s.queue.position(), Some(1));
+        assert_eq!(s.advance_track(true).unwrap().key.id, "9");
+        assert_eq!(s.advance_track(true).unwrap().key.id, "2");
+        assert_eq!(s.queue.items.len(), 2);
+        assert_eq!(s.queue.position(), Some(0));
+        assert!(ui.get_heartbeat_active());
+        Ok(())
+    }
+
+    #[cfg(feature = "ui-smoke")]
+    #[test]
     fn mix_refills_without_restarting_the_seed_and_ignores_late_replies() -> Result<()> {
         let _clock = crate::test_ui::test_clock()?;
         let ui = AppWindow::new()?;
@@ -330,7 +433,9 @@ mod tests {
             ..Default::default()
         };
         state.page_source = "netease".into();
-        state.items = vec![track("1"), track("2")];
+        state.items = vec![track("1"), track("2"), track("3"), track("4")];
+        state.queue.replace(state.items.clone(), Some(0), 1);
+        state.now_playing = Some(track("1"));
         state.loaded = Some(track("1").key);
         state.playing = true;
         state.queue.toggle_shuffle();
@@ -364,11 +469,18 @@ mod tests {
         let request = rx.try_recv()?;
         assert_eq!(request.request.args["currentId"], "1");
         assert_eq!(request.request.args["playlistId"], "10");
-        assert_eq!(state.queue.playback_mode(), PlaybackMode::Sequential);
+        assert_eq!(request.request.args["recommendationsOnly"], true);
+        assert_eq!(request.request.args["recent"], json!(["1"]));
+        assert_eq!(state.queue.playback_mode(), PlaybackMode::Shuffle);
+        let ids = |q: &Queue| {
+            q.playback_order()
+                .map(|i| q.items[i].key.id.clone())
+                .collect::<Vec<_>>()
+        };
+        let original = ids(&state.queue);
+        assert_eq!(original.len(), 4);
+        assert_eq!(original[0], "1");
         assert_eq!(state.saved_queue().playback_mode(), PlaybackMode::Shuffle);
-        assert!(state.advance_track(true, &jobs).is_none());
-        assert!(state.advance_track(false, &jobs).is_none());
-        assert!(rx.try_recv().is_err());
         let result = |generation, value| Reply {
             source: "netease".into(),
             op: "heartbeat".into(),
@@ -376,55 +488,103 @@ mod tests {
             generation,
             value,
         };
-        let batch = json!({"items":[{"kind":"track","key":{"source":"netease","id":"9"},"heartbeat_recommendation":true},
-            {"kind":"track","key":{"source":"netease","id":"2"}},{"kind":"track","key":{"source":"netease","id":"2"}}]});
+        let batch = json!({"items":[
+            {"kind":"track","key":{"source":"netease","id":"9"},"heartbeat_recommendation":true},
+            {"kind":"track","key":{"source":"netease","id":"2"}},
+            {"kind":"track","key":{"source":"netease","id":"9"},"heartbeat_recommendation":true},
+            {"kind":"track","key":{"source":"netease","id":"8"},"heartbeat_recommendation":true},
+            {"kind":"track","key":{"source":"netease","id":"7"}}
+        ]});
         state.finish_heartbeat(
             &ui,
             result(request.generation, Ok(batch.clone())),
-            &jobs,
-            &player,
             &covers,
             1,
         );
-        assert_eq!(state.queue.index, Some(1));
-        assert_eq!(state.queue.items.len(), 3);
+        assert_eq!(
+            ids(&state.queue),
+            ["1", "9", &original[1], "8", &original[2], &original[3]]
+        );
+        assert_eq!(ids(&state.saved_queue()), original);
+        assert_eq!(ui.get_queue_next(), 1);
         assert!(ui.get_queue().row_data(1).unwrap().recommended);
-        assert_eq!(rx.try_recv()?.request.op, "resolve");
-        let refill = rx.try_recv()?;
-        assert_eq!(refill.request.op, "heartbeat");
+        assert!(commands.try_recv().is_err());
+        state.playback_ended(&ui, &jobs, &player);
+        assert_eq!(state.now_playing.as_ref().unwrap().key.id, "9");
+        assert_eq!(ui.get_queue_index(), 1);
+        assert_eq!(ui.get_queue_next(), 2);
+        let refill = rx.try_iter().find(|j| j.request.op == "heartbeat").unwrap();
+        assert_eq!(refill.request.args["recent"], json!(["1", "9", "8"]));
+        // The explicit next favorite stays ahead of recommendations from an in-flight refill.
+        state.play_next_from_page(&ui, track(&original[3]));
+        assert_eq!(ui.get_queue_next(), 2);
+        assert_eq!(ids(&state.queue)[2], original[3]);
+        state.change_playback_mode(&ui, &jobs, &player, true);
+        assert_eq!(ui.get_playback_mode(), PlayerMode::Shuffle);
+        assert_eq!(
+            ids(&state.queue),
+            ["1", &original[3], &original[1], &original[2]]
+        );
+        assert_eq!(state.queue.position(), Some(0));
+
+        state.loaded = Some(track("1").key);
         state.change_playback_mode(&ui, &jobs, &player, false);
-        assert_eq!(ui.get_playback_mode(), PlayerMode::Sequential);
-        assert_eq!(state.queue.playback_mode(), PlaybackMode::Sequential);
-        state.queue.toggle_shuffle();
-        state.start_heartbeat(&ui, &jobs, &player, Some(&track("1").key));
-        let next = rx.try_iter().find(|j| j.request.op == "heartbeat").unwrap();
+        let pending = rx.try_iter().find(|j| j.request.op == "heartbeat").unwrap();
+        assert!(pending.generation > refill.generation);
+        assert_eq!(
+            ids(&state.queue),
+            ["1", &original[3], &original[1], &original[2]]
+        );
         state.finish_heartbeat(
             &ui,
-            result(refill.generation, Ok(batch)),
-            &jobs,
-            &player,
+            result(refill.generation, Ok(batch.clone())),
             &covers,
             2,
         );
-        assert_eq!(state.queue.items.len(), 1);
+        assert_eq!(state.queue.items.len(), 4);
+        state.play_next_from_page(&ui, track("2"));
+        state.finish_heartbeat(
+            &ui,
+            result(pending.generation, Ok(batch.clone())),
+            &covers,
+            2,
+        );
+        assert_eq!(&ids(&state.queue)[..3], ["1", "2", "9"]);
+        assert_eq!(state.advance_track(true).unwrap().key.id, "2");
+
+        // Picking a recommendation starts a new round with that song first, even off the liked page.
+        let recommended = state.queue.playback_order().nth(2).unwrap();
+        state.select_queue_track(recommended);
+        assert_eq!(state.queue.position(), Some(0));
+        assert_eq!(ids(&state.queue)[0], "9");
+        assert_eq!(state.queue.items.len(), 5);
+        assert_eq!(state.saved_queue().items.len(), 4);
+        assert!(state.saved_queue().index.is_none());
+        state.change_playback_mode(&ui, &jobs, &player, false);
+        assert_eq!(ui.get_playback_mode(), PlayerMode::Sequential);
+        assert_eq!(ids(&state.queue), ["1", "2", "3", "4"]);
+
+        // Re-selecting a favorite must discard any outstanding recommendations from the old round.
+        state.change_playback_mode(&ui, &jobs, &player, true);
+        state.start_heartbeat(&ui, &jobs, &player, Some(&track("1").key));
+        let first = rx.try_iter().find(|j| j.request.op == "heartbeat").unwrap();
+        state.start_heartbeat(&ui, &jobs, &player, Some(&track("3").key));
+        let next = rx.try_iter().find(|j| j.request.op == "heartbeat").unwrap();
+        assert_eq!(ids(&state.queue)[0], "3");
+        state.finish_heartbeat(&ui, result(first.generation, Ok(batch)), &covers, 2);
+        assert_eq!(state.queue.items.len(), 4);
+        let order = ids(&state.queue);
         state.finish_heartbeat(
             &ui,
             result(next.generation, Err("网络不可用".into())),
-            &jobs,
-            &player,
             &covers,
             2,
         );
-        assert!(!ui.get_heartbeat_active());
-        assert_eq!(state.queue.playback_mode(), PlaybackMode::Shuffle);
-        assert_eq!(state.queue.items.len(), 2);
-        assert!(
-            state
-                .queue
-                .items
-                .iter()
-                .all(|t| !t.heartbeat_recommendation)
-        );
+        assert!(ui.get_heartbeat_active());
+        assert_eq!(state.advance_track(false).unwrap().key.id, order[1]);
+        assert_eq!(ids(&state.queue), order);
+        state.change_playback_mode(&ui, &jobs, &player, true);
+
         // Selecting a mode must not unpause a song or start a new one.
         let _ = commands.try_iter().count();
         state.playing = false;
@@ -434,7 +594,7 @@ mod tests {
             assert_eq!(ui.get_playback_mode(), PlayerMode::Heartbeat);
             assert!(!state.playing && commands.try_recv().is_err());
             if state.loaded.is_none() {
-                assert!(state.advance_track(false, &jobs).is_some());
+                assert!(state.advance_track(false).is_some());
             }
             state.change_playback_mode(&ui, &jobs, &player, true);
             assert_eq!(ui.get_playback_mode(), PlayerMode::Shuffle);

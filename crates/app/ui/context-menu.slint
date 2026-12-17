@@ -50,26 +50,38 @@ component MenuChoice inherits Rectangle {
 
 export component LibraryContextMenu {
     in property <[string]> playlists;
+    in property <bool> can-play-next;
+    callback play-next(int, bool);
     callback details(int);
     callback add(int, int);
     callback create(int);
     callback open-folder();
     callback open-track-folder(int);
-    private property <int> track: -1;
+    out property <int> track: -1;
+    private property <bool> queue-row;
     private property <bool> local-track;
     private property <length> menu-x;
     private property <length> menu-y;
     private property <length> menu-width: 194px;
     private property <length> submenu-width: 216px;
-    private property <int> main-count: track < 0 ? 1 : local-track ? 3 : 2;
+    private property <int> main-count: queue-row || track < 0 ? 1 : (local-track ? 3 : 2) + (can-play-next ? 1 : 0);
     private property <length> main-height: main-count * 34px + 10px;
     private property <length> submenu-height: min(root.height - 8px, max(1, root.playlists.length) * 34px + 10px);
     private property <bool> opens-left: menu-x + menu-width + submenu-width > root.width - 4px && menu-x >= submenu-width;
 
     public function open(x: length, y: length, track: int, local: bool) {
+        root.show(x, y, track, local, false);
+    }
+
+    public function open-queue(x: length, y: length, index: int) {
+        root.show(x, y, index, false, true);
+    }
+
+    function show(x: length, y: length, track: int, local: bool, queue: bool) {
         if main.is-open { main.close(); }
         root.track = track;
         root.local-track = local;
+        root.queue-row = queue;
         root.menu-x = clamp(x, 4px, root.width - root.menu-width - 4px);
         root.menu-y = clamp(y, 4px, root.height - root.main-height - 4px);
         main.show();
@@ -89,6 +101,11 @@ export component LibraryContextMenu {
         property <int> selected: -1;
         property <bool> submenu-hovered;
         function activate(index: int) {
+            if index == root.main-count - 1 && (root.queue-row || root.can-play-next) {
+                self.close();
+                root.play-next(root.track, root.queue-row);
+                return;
+            }
             if index == 1 { if !submenu.is-open { submenu.show(); } }
             if index == 0 {
                 self.close();
@@ -111,13 +128,13 @@ export component LibraryContextMenu {
             MenuPanel {
                 VerticalLayout {
                     padding: 5px;
-                    MenuChoice {
+                    if !root.queue-row: MenuChoice {
                         label: root.track < 0 ? "打开文件夹" : "查看歌曲详情";
                         selected: main.selected == 0;
                         changed hovered => { if self.hovered { main.selected = 0; submenu.close(); } }
                         activated => { main.activate(0); }
                     }
-                    if root.track >= 0: MenuChoice {
+                    if !root.queue-row && root.track >= 0: MenuChoice {
                         label: "加入本地歌单"; has-submenu: true; submenu-opens-left: root.opens-left;
                         selected: main.selected == 1 || submenu.is-open;
                         changed hovered => {
@@ -131,6 +148,12 @@ export component LibraryContextMenu {
                         selected: main.selected == 2;
                         changed hovered => { if self.hovered { main.selected = 2; submenu.close(); } }
                         activated => { main.activate(2); }
+                    }
+                    if root.queue-row || root.can-play-next: MenuChoice {
+                        label: "下一首播放";
+                        selected: main.selected == root.main-count - 1;
+                        changed hovered => { if self.hovered { main.selected = root.main-count - 1; submenu.close(); } }
+                        activated => { main.activate(root.main-count - 1); }
                     }
                 }
             }

@@ -102,6 +102,11 @@ fn right_click_uses_the_scrolled_track_without_starting_playback() -> anyhow::Re
         key(window, Key::Return);
         assert_eq!(actions.take(), [(71, "details".to_owned())]);
 
+        right_click(window, x, y);
+        key(window, Key::UpArrow);
+        key(window, Key::Return);
+        assert_eq!(actions.take(), [(71, "play-next".to_owned())]);
+
         // Right-clicking an action button opens the same menu, without invoking that button.
         right_click(window, (w - 52) as f32, y);
         advance(160);
@@ -140,6 +145,7 @@ fn right_click_uses_the_scrolled_track_without_starting_playback() -> anyhow::Re
         rows.set_row_data(71, unavailable);
         right_click(window, x, y);
         advance(160);
+        key(window, Key::UpArrow);
         key(window, Key::DownArrow);
         key(window, Key::Return);
         assert_eq!(actions.take(), [(71, "details".to_owned())]);
@@ -187,6 +193,67 @@ fn right_click_uses_the_scrolled_track_without_starting_playback() -> anyhow::Re
         ui.set_playlist_names(["加入播放队列".into(), "通勤".into(), "收藏".into()].into());
         ui.set_local_playlist_kind(LocalPlaylistKind::None);
     }
+    Ok(())
+}
+
+#[test]
+fn queue_context_menu_follows_the_current_track_and_never_triggers_play() -> anyhow::Result<()> {
+    let advance = support::test_clock()?;
+    let ui = AppWindow::new()?;
+    ui.show()?;
+    let window = ui.window();
+    window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+    window.set_size(PhysicalSize::new(720, 480));
+    let tracks = (0..30)
+        .map(|i| Row {
+            resource: format!("netease:{i}").into(),
+            kind: "track".into(),
+            title: format!("歌曲 {i}").into(),
+            recommended: i % 2 == 0,
+            disabled: i == 14,
+            ..Default::default()
+        })
+        .collect::<Vec<_>>();
+    ui.set_rows(Rc::new(VecModel::from(tracks.clone())).into());
+    ui.set_queue(Rc::new(VecModel::from(tracks)).into());
+    ui.set_queue_index(11);
+    ui.set_queue_next(12);
+    ui.set_playback_mode(music_app_ui::PlayerMode::Heartbeat);
+    ui.set_heading("喜欢的歌曲".into());
+    ui.set_now_title("歌曲 11".into());
+    ui.set_status("30 项".into());
+    ui.set_source_index(1);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let logged = events.clone();
+    ui.on_queue_action(move |i, action| logged.borrow_mut().push((i, action.to_string())));
+    ui.on_row_action(|_, _| panic!("queue menu must not act on the source playlist"));
+    window.take_snapshot()?;
+    support::click(window, 477., 415.);
+    assert!(ui.get_show_queue());
+    window.take_snapshot()?;
+    advance(160);
+    capture(window, "heartbeat-queue")?;
+    right_click(window, 526., 258.);
+    advance(160);
+    assert!(events.borrow().is_empty());
+    capture(window, "queue-menu")?;
+    key(window, Key::DownArrow);
+    key(window, Key::Return);
+    assert_eq!(events.take(), [(12, "play-next".into())]);
+    ui.set_queue_index(12);
+    ui.set_queue_next(13);
+    advance(160);
+    window.take_snapshot()?;
+    for y in [194., 322.] {
+        right_click(window, 526., y);
+        key(window, Key::DownArrow);
+        key(window, Key::Return);
+        assert!(events.borrow().is_empty());
+    }
+    right_click(window, 673., 258.);
+    key(window, Key::UpArrow);
+    key(window, Key::Return);
+    assert_eq!(events.take(), [(13, "play-next".into())]);
     Ok(())
 }
 

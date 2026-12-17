@@ -641,6 +641,10 @@ export component AppWindow inherits Window {
     in property <bool> import-more;
     callback import-action(string, int);
     in property <[Row]> queue;
+    in property <int> queue-index: -1;
+    in property <int> queue-next: -1;
+    private property <string> current-resource: root.queue-index >= 0 && root.queue-index < root.queue.length ? root.queue[root.queue-index].resource : "";
+    private property <string> next-resource: root.queue-next >= 0 && root.queue-next < root.queue.length ? root.queue[root.queue-next].resource : "";
     in property <[PluginRow]> plugin-rows;
     in property <bool> has-quality-setting;
     in-out property <bool> show-catalog;
@@ -1095,6 +1099,8 @@ export component AppWindow inherits Window {
                             ScrollView {VerticalLayout {spacing:4px;
                                 for row[i] in root.rows: track-row := ContextMenuArea {
                                     height:66px;enabled:root.mobile-platform && row.kind == "track";
+                                    private property <bool> current: row.resource != "" && row.resource == root.current-resource;
+                                    private property <bool> up-next: row.resource != "" && row.resource == root.next-resource && !self.current;
                                     function open-context(x:length,y:length) {
                                         if !root.mobile-platform {
                                             if row.kind == "track" { library-menu.open(x,y,i,row.resource.starts-with("local:")); }
@@ -1108,6 +1114,7 @@ export component AppWindow inherits Window {
                                     }
                                     Menu {
                                         MenuItem {title:"查看歌曲详情";activated=>{root.row-action(i,"details");}}
+                                        MenuItem {title:"下一首播放";enabled:!row.disabled && !track-row.current;activated=>{root.row-action(i,"play-next");}}
                                         Menu {title:"加入本地歌单";
                                             MenuItem {title:"创建新歌单并加入";activated=>{root.row-playlist-create(i);}}
                                             for p in max(0,root.playlist-names.length - 1): MenuItem {
@@ -1131,7 +1138,15 @@ export component AppWindow inherits Window {
                                     HorizontalLayout {padding:10px;spacing:root.compact ? 8px : 14px;
                                         if !root.phone: Text {text:(i+1);width:25px;color:Theme.muted;font-size:11px;vertical-alignment:center;}
                                         Cover {source:row.cover;width:44px;height:44px;border-radius:8px;}
-                                        VerticalLayout {horizontal-stretch:1;alignment:center;spacing:5px;Text {text:row.title;color:row.disabled?Theme.muted:Theme.ink;font-size:14px;font-weight:500;overflow:elide;min-width:0px;}Text {text:row.subtitle;color:Theme.muted;font-size:11px;overflow:elide;min-width:0px;}}
+                                        VerticalLayout {horizontal-stretch:1;alignment:center;spacing:5px;
+                                            HorizontalLayout {spacing:6px;
+                                                if track-row.current || track-row.up-next: Text {
+                                                    text:track-row.current ? "当前" : "下一首";color:Theme.accent;font-size:11px;vertical-alignment:center;
+                                                }
+                                                Text {text:row.title;color:row.disabled ? Theme.muted : track-row.current ? Theme.accent : Theme.ink;font-size:14px;font-weight:500;overflow:elide;min-width:0px;horizontal-stretch:1;}
+                                            }
+                                            Text {text:row.subtitle;color:Theme.muted;font-size:11px;overflow:elide;min-width:0px;}
+                                        }
                                         if !root.compact: Text {text:row.album;width:130px;color:Theme.muted;font-size:11px;overflow:elide;vertical-alignment:center;}
                                         if !root.phone: Text {text:row.duration;width:48px;color:Theme.muted;font-size:11px;vertical-alignment:center;}
                                         HorizontalLayout {width:root.actions-width;spacing:root.compact ? 4px : 14px;alignment:end;
@@ -1313,31 +1328,63 @@ export component AppWindow inherits Window {
                 }
             }
         }
-        if root.show-queue: Rectangle {width:300px;height:parent.height - root.player-height;x:parent.width - self.width;y:0px;background:Theme.panel;
-                        TouchArea {}
-                        VerticalLayout {padding:18px;spacing:18px;HorizontalLayout {Text {text:"接下来播放";color:Theme.ink;font-size:18px;font-weight:600;horizontal-stretch:1;}
-                            ListIconButton {description:root.cloud-busy ? "查看云盘上传进度" : "上传播放队列到网易云云盘";enabled:root.cloud-busy || root.queue.length>0;icon:@image-url("icons/cloud-upload.svg");clicked=>{root.cloud-upload(true);}}
-                            ListIconButton {description:"关闭播放队列";icon:@image-url("icons/close.svg");clicked=>{root.show-queue=false;}}}Text{text:root.queue.length+" 首歌曲";color:Theme.muted;}
-                            ScrollView {VerticalLayout {spacing:10px;padding-right:16px;for row[i] in root.queue: Rectangle {
-                                height:54px;
-                                HorizontalLayout {spacing:8px;
-                                    Rectangle {horizontal-stretch:1;min-width:0px;
-                                        HorizontalLayout {spacing:8px;
-                                            Cover {source:row.cover;width:40px;height:40px;border-radius:7px;}
-                                            VerticalLayout {alignment:center;spacing:2px;min-width:0px;
-                                                Text {text:row.title;color:row.disabled ? Theme.muted : Theme.ink;font-size:12px;overflow:elide;min-width:0px;horizontal-stretch:1;vertical-alignment:center;}
-                                                if root.heartbeat-active && row.recommended: Text {text:"心动推荐";color:Theme.accent;font-size:10px;}
+        if root.show-queue: Rectangle {
+            width:min(300px, parent.width);height:parent.height - root.player-height;x:parent.width - self.width;y:0px;
+            background:Theme.panel;border-width:1px;border-color:Theme.line;
+            TouchArea {}
+            VerticalLayout {padding:18px;spacing:18px;
+                HorizontalLayout {
+                    Text {text:"播放列表";color:Theme.ink;font-size:18px;font-weight:600;horizontal-stretch:1;vertical-alignment:center;}
+                    ListIconButton {description:root.cloud-busy ? "查看云盘上传进度" : "上传播放队列到网易云云盘";enabled:root.cloud-busy || root.queue.length>0;icon:@image-url("icons/cloud-upload.svg");clicked=>{root.cloud-upload(true);}}
+                    ListIconButton {description:"关闭播放队列";icon:@image-url("icons/close.svg");clicked=>{root.show-queue=false;}}
+                }
+                Text {
+                    text:root.playback-mode-name + " · " + (root.queue-index >= 0 ? (root.queue-index + 1) + " / " : "") + root.queue.length + " 首"
+                        + (root.heartbeat-active ? " · 持续补充" : root.playback-mode == PlayerMode.shuffle && root.queue-next < 0 && root.queue.length > 1 ? " · 本轮结束后重排" : "");
+                    color:Theme.muted;font-size:12px;overflow:elide;min-width:0px;
+                }
+                order-list := ScrollView {
+                    private property <int> current: root.queue-index;
+                    function follow() {
+                        self.content-y = clamp(-64px * max(0, self.current - 1), min(0px, self.visible-height - self.content-height), 0px);
+                    }
+                    changed current => { self.follow(); }
+                    changed visible-height => { self.follow(); }
+                    changed content-height => { self.follow(); }
+                    VerticalLayout {spacing:10px;padding-right:16px;
+                        for row[i] in root.queue: entry := Rectangle {
+                            height:54px;border-radius:8px;
+                            private property <bool> current: i == root.queue-index;
+                            background:current ? Theme.accent.with-alpha(0.12) : transparent;
+                            function open-context(x:length, y:length) {
+                                if !row.disabled && !entry.current { library-menu.open-queue(x,y,i); }
+                            }
+                            ContextClickArea {context-request(x,y)=>{entry.open-context(x,y);}}
+                            HorizontalLayout {spacing:8px;
+                                Rectangle {horizontal-stretch:1;min-width:0px;
+                                    HorizontalLayout {spacing:8px;
+                                        Cover {source:row.cover;width:40px;height:40px;border-radius:7px;}
+                                        VerticalLayout {alignment:center;spacing:3px;min-width:0px;
+                                            Text {text:row.title;color:row.disabled ? Theme.muted : entry.current ? Theme.accent : Theme.ink;font-size:12px;overflow:elide;min-width:0px;horizontal-stretch:1;}
+                                            Text {
+                                                text:(i+1) + (entry.current ? " · 当前" : i == root.queue-next ? " · 下一首" : "")
+                                                    + (root.heartbeat-active && row.recommended ? " · 心动推荐" : row.disabled ? " · 不可用" : "");
+                                                color:entry.current || i == root.queue-next || row.recommended ? Theme.accent : Theme.muted;
+                                                font-size:10px;overflow:elide;min-width:0px;
                                             }
                                         }
-                                        TouchArea {enabled:!row.disabled;double-clicked=>{root.queue-action(i,"play");}}
                                     }
-                                    ListIconButton {description:row.disabled ? "这首歌暂时无法播放" : "播放这首歌";enabled:!row.disabled;icon:@image-url("icons/play.svg");clicked=>{root.queue-action(i,"play");}}
-                                    if row.show-video: ListIconButton {description:"看视频";icon:@image-url("icons/video.svg");enabled:!row.disabled;clicked=>{root.queue-action(i,"video");}}
-                                    ListIconButton {description:"从播放队列移除";width:26px;icon:@image-url("icons/close.svg");clicked=>{root.queue-action(i,"remove");}}
+                                    ContextClickArea {enabled:!row.disabled;double-clicked=>{root.queue-action(i,"play");}context-request(x,y)=>{entry.open-context(x,y);}}
                                 }
-                            }}}
+                                ListIconButton {description:row.disabled ? "这首歌暂时无法播放" : "播放这首歌";enabled:!row.disabled;icon:@image-url("icons/play.svg");clicked=>{root.queue-action(i,"play");}context-request(x,y)=>{entry.open-context(x,y);}}
+                                if row.show-video: ListIconButton {description:"看视频";icon:@image-url("icons/video.svg");enabled:!row.disabled;clicked=>{root.queue-action(i,"video");}context-request(x,y)=>{entry.open-context(x,y);}}
+                                ListIconButton {description:"从播放队列移除";width:26px;icon:@image-url("icons/close.svg");clicked=>{root.queue-action(i,"remove");}context-request(x,y)=>{entry.open-context(x,y);}}
+                            }
                         }
                     }
+                }
+            }
+        }
         if root.show-downloads: Rectangle {
             width:min(380px, parent.width);height:parent.height - root.player-height;
             x:parent.width - self.width;y:0px;background:Theme.panel;border-width:1px;border-color:Theme.line;
@@ -1424,6 +1471,9 @@ export component AppWindow inherits Window {
     }
     library-menu := LibraryContextMenu {
         width:root.width;height:root.height;playlists:root.playlist-names;
+        can-play-next:self.track >= 0 && self.track < root.rows.length && !root.rows[self.track].disabled
+            && (root.current-resource == "" || root.rows[self.track].resource != root.current-resource);
+        play-next(row,queue)=>{if queue {root.queue-action(row,"play-next");} else {root.row-action(row,"play-next");}}
         details(row)=>{root.row-action(row,"details");}
         add(row,playlist)=>{root.row-playlist-add(row,playlist);}
         create(row)=>{root.row-playlist-create(row);}

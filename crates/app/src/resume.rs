@@ -47,7 +47,7 @@ impl ResumePoint {
                 .iter()
                 .position(|item| item.key == self.item.key)
         {
-            queue.index = Some(i);
+            queue.select(i);
         }
         play(
             ui,

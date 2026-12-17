@@ -361,7 +361,7 @@ mod tests {
         ui.set_playlist_filter_index(0);
         ui.set_playlist_query("第一首".into());
         s.filter_local_playlist(&ui);
-        s.replace_queue_from_page();
+        s.replace_queue_from_page(None);
         assert_eq!(s.queue.items.len(), 1);
         assert_eq!(s.queue.items[0].key.source, "one");
         assert_eq!(s.local_playlist.tracks.len(), 2);

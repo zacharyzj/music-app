@@ -78,7 +78,9 @@ API 请求必须为清单允许的 HTTPS 域名；支持精确域名和 `*.examp
 
 ## 网易云心动模式
 
-网易云插件声明 `heartbeat` 能力。登录后，`liked` 和当前用户的固定收藏歌单详情会返回 `heartbeatPlaylistId`。播放器在这两个页面将「心动模式」加到底部播放模式的循环中（随机播放 → 心动模式 → 顺序播放），将正在播放的歌曲和最近的队列传给 `heartbeat({ playlistId, currentId, recent })`。插件按歌单从网易云获取推荐，穿插随机收藏，返回的 `tracks` 中用 `heartbeatRecommendation` 标出歌单外的歌曲。播放仍通过 `stream` 获取授权。点击模式按钮或按 Ctrl + R 可切回顺序播放，Ctrl + S 可直接回到随机播放。退出心动模式会恢复普通收藏队列。
+网易云插件声明 `heartbeat` 能力。登录后，`liked` 和当前用户的固定收藏歌单详情会返回 `heartbeatPlaylistId`。播放器在这两个页面将「心动模式」加到底部播放模式的循环中（随机播放 → 心动模式 → 顺序播放）。播放器沿用当前收藏队列的随机顺序，通过 `heartbeat({ playlistId, currentId, recent, recommendationsOnly: true })` 分批获取推荐，每批最多五首。播放器只插入标有 `heartbeatRecommendation` 的歌单外歌曲，跳过重复和不可用曲目，优先保留用户指定的下一首。推荐请求失败时继续播放收藏。播放仍通过 `stream` 获取授权。
+
+手动点歌会重新打乱收藏并重新请求推荐。自动连播、上一首和下一首沿用本轮顺序。点击模式按钮或按 Ctrl + R 切回顺序播放，Ctrl + S 直接回到随机播放，两者都会移除插入的推荐。旧版播放器未传 `recommendationsOnly` 时，插件仍返回推荐和收藏的混合列表。新版播放器也兼容返回混合列表的旧版插件。
 
 ## 联机搜索和下载
 

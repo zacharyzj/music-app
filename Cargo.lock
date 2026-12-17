@@ -3159,6 +3159,7 @@ dependencies = [
 name = "music-core"
 version = "0.2.33"
 dependencies = [
+ "rand 0.8.8",
  "serde",
  "serde_json",
 ]

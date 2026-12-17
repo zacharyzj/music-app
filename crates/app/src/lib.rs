@@ -13,6 +13,7 @@ mod mini_player;
 mod navigation;
 mod playlist_import;
 mod preferences;
+mod queue;
 mod resume;
 mod search;
 mod sound;
@@ -33,6 +34,7 @@ use music_library::Library;
 use music_player::{Command, PlaybackStart, Player, PlayerEvent, Video};
 use music_plugin_host::{catalog, manifest};
 use preferences::PlaybackSettings;
+use queue::refresh_queue;
 use serde_json::{Value, json};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{
@@ -133,7 +135,12 @@ impl UiState {
         source == self.source && generation >= self.account_generation
     }
 
-    fn new(queue: Queue, downloads: download::Downloads, plugins: Vec<(Manifest, bool)>) -> Self {
+    fn new(
+        mut queue: Queue,
+        downloads: download::Downloads,
+        plugins: Vec<(Manifest, bool)>,
+    ) -> Self {
+        queue.prepare_order(rand::random());
         Self {
             source: "local".into(),
             account_avatar: None,
@@ -222,7 +229,7 @@ impl UiState {
             self.resume = None;
             self.failed_queue_tracks = None;
             self.heartbeat_resolved();
-            if let Some(item) = self.advance_track(true, jobs) {
+            if let Some(item) = self.advance_track(true) {
                 play(ui, self, jobs, player, item, PlayKind::Queue);
             }
         }
@@ -757,16 +764,6 @@ fn show_page_navigation(ui: &AppWindow, state: &mut UiState, links: Vec<Navigati
             .collect::<Vec<_>>(),
     )));
 }
-fn refresh_queue(ui: &AppWindow, state: &UiState) {
-    ui.set_queue(ModelRc::new(VecModel::from(
-        state
-            .queue
-            .items
-            .iter()
-            .map(|t| row(t, &state.plugins))
-            .collect::<Vec<_>>(),
-    )));
-}
 #[derive(Clone, Copy, PartialEq)]
 enum PlayKind {
     Audio,
@@ -816,14 +813,13 @@ fn play(
     }
     state.previewing = kind == PlayKind::Preview;
     if state.previewing {
-        state.cancel_heartbeat_advance();
         ui.set_version_preview(VersionPreview {
             resource: resource_label(&item.key),
             loading: true,
             ..Default::default()
         });
     } else {
-        state.heartbeat_track(&item);
+        state.protect_heartbeat_next(false);
         ui.set_version_preview(VersionPreview::default());
     }
     let mut args = json!({"id":item.key.id});
@@ -863,6 +859,7 @@ fn play(
         state.checking_current_like = false;
     }
     state.now_playing = Some(item.clone());
+    state.sync_queue_cursor(ui);
     ui.set_now_artist(item.subtitle.clone().into());
     ui.set_now_cover(row(&item, &state.plugins).cover);
     state.lyrics.clear(ui);
@@ -1121,8 +1118,7 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                         return;
                     }
                     s.stop_heartbeat(&ui);
-                    s.replace_queue_from_page();
-                    s.queue.index = s.queue.items.iter().position(|t| t.key == item.key);
+                    s.replace_queue_from_page(Some(&item.key));
                     refresh_queue(&ui, &s);
                     play(&ui, &mut s, &job, &pc, item, if video { PlayKind::Video } else { PlayKind::Audio });
                 }
@@ -1146,6 +1142,9 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                         s.last.args.clone(),
                     );
                 }
+                "play-next" if item.kind == "track" && playable(&item, &s.plugins) => {
+                    s.play_next_from_page(&ui, item);
+                }
                 "add" if item.kind == "track" && playable(&item, &s.plugins) => {
                     if (item.key.source == "local" || ui.get_local_playlist())
                         && let Some(p) = ui
@@ -1159,8 +1158,7 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                         if !s.on_heartbeat_page(&ui) {
                             s.stop_heartbeat(&ui);
                         }
-                        s.queue.album_origin = None;
-                        s.queue.items.push(item);
+                        s.queue.push(item);
                         refresh_queue(&ui, &s);
                     }
                 }
@@ -1204,53 +1202,7 @@ pub fn run_at(root: PathBuf) -> Result<()> {
         }
     });
     local_playlist::install_context_actions(&ui, state.clone(), tx.clone(), generation.clone());
-    let weak = ui.as_weak();
-    let st = state.clone();
-    let job = tx.clone();
-    let pc = ptx.clone();
-    ui.on_queue_action(move |i, a| {
-        if let Some(ui) = weak.upgrade() {
-            let mut s = st.borrow_mut();
-            if a == "remove" {
-                if !s.previewing && s.queue.index == Some(i as usize) {
-                    s.cancel_heartbeat_advance();
-                    let _ = pc.send(Command::Stop);
-                    s.play_generation += 1;
-                    s.loaded = None;
-                    s.playing = false;
-                    ui.set_playing(false);
-                    s.clear_now_playing(&ui);
-                }
-                s.queue.remove(i as usize);
-                if s.heartbeat.is_some() && s.queue.items.is_empty() {
-                    s.stop_heartbeat(&ui);
-                    s.queue.items.clear();
-                    s.queue.index = None;
-                } else {
-                    s.request_heartbeat(&job);
-                }
-                refresh_queue(&ui, &s);
-            } else if matches!(a.as_str(), "play" | "video")
-                && let Some(t) = s.queue.items.get(i as usize).cloned()
-                && playable(&t, &s.plugins)
-                && (a != "video" || has_capability(&s.plugins, &t.key.source, "video"))
-            {
-                s.queue.index = Some(i as usize);
-                play(
-                    &ui,
-                    &mut s,
-                    &job,
-                    &pc,
-                    t,
-                    if a == "video" {
-                        PlayKind::Video
-                    } else {
-                        PlayKind::Audio
-                    },
-                );
-            }
-        }
-    });
+    queue::install(&ui, state.clone(), tx.clone(), ptx.clone());
     let weak = ui.as_weak();
     let st = state.clone();
     let jobs = tx.clone();
@@ -1309,7 +1261,6 @@ pub fn run_at(root: PathBuf) -> Result<()> {
         let mut s = st.borrow_mut();
         match a.as_str() {
             "pause" => {
-                s.cancel_heartbeat_advance();
                 if s.loaded.is_none() {
                     if let Some(point) = s.resume.clone().filter(|_| !s.previewing) {
                         let start = PlaybackStart {
@@ -1333,19 +1284,9 @@ pub fn run_at(root: PathBuf) -> Result<()> {
             "next" | "previous" => {
                 s.failed_queue_tracks = None;
                 let item = if a == "previous" {
-                    let before = s.queue.index.unwrap_or(0).saturating_sub(1);
-                    let index = s
-                        .queue
-                        .items
-                        .iter()
-                        .take(before.saturating_add(1))
-                        .rposition(|t| playable(t, &s.plugins));
-                    if let Some(i) = index {
-                        s.queue.index = Some(i);
-                    }
-                    index.and_then(|i| s.queue.items.get(i).cloned())
+                    s.previous_available()
                 } else {
-                    s.advance_track(false, &job)
+                    s.advance_track(false)
                 };
                 if let Some(t) = item {
                     let kind = if a == "next" {
@@ -1362,10 +1303,12 @@ pub fn run_at(root: PathBuf) -> Result<()> {
             "favorite-current" => s.toggle_current_favorite(&ui, &job),
             "play-all" => {
                 if s.on_heartbeat_page(&ui) {
+                    use rand::seq::IteratorRandom;
                     let seed = s
                         .items
                         .iter()
-                        .find(|t| t.kind == "track" && !t.unavailable)
+                        .filter(|t| t.kind == "track" && !t.unavailable)
+                        .choose(&mut rand::thread_rng())
                         .map(|t| t.key.clone());
                     if let Some(seed) = seed {
                         s.start_heartbeat(&ui, &job, &pc, Some(&seed));
@@ -1374,10 +1317,9 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                 }
                 s.stop_heartbeat(&ui);
                 s.failed_queue_tracks = None;
-                s.replace_queue_from_page();
-                s.queue.index = None;
+                s.replace_queue_from_page(None);
+                refresh_queue(&ui, &s);
                 if let Some(t) = s.advance_available(false) {
-                    refresh_queue(&ui, &s);
                     play(&ui, &mut s, &job, &pc, t, PlayKind::Queue);
                 }
             }
@@ -1847,8 +1789,6 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                     s.finish_heartbeat(
                         &ui,
                         reply,
-                        &job,
-                        &pc,
                         &cover_tx,
                         genr.load(Ordering::Relaxed),
                     );
