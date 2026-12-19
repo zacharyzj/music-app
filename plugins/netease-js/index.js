@@ -1,4 +1,4 @@
-import { api, fail, id, hasSession, requireAccount, resetSession, verify } from "./client.js";
+import { api, checkCode, fail, id, hasSession, requireAccount, resetSession, verify } from "./client.js";
 import * as model from "./models.js";
 import { t } from "./i18n.js";
 
@@ -8,6 +8,7 @@ const offsetOf = (value) => Math.max(0, Math.floor(Number(value) || 0));
 const currentId = () => String(host.storage.get("account")?.id || "");
 let loginSequence = 0;
 let likedPageOrder;
+let likedPlaylistId;
 
 export async function account() {
   if (!hasSession()) return null;
@@ -107,6 +108,7 @@ export function signOut() {
   // 仅退出本插件，避免使用户官方客户端的登录失效。
   loginSequence++;
   likedPageOrder = undefined;
+  likedPlaylistId = undefined;
   resetSession();
 }
 
@@ -186,6 +188,7 @@ export async function playlist({ id: value }) {
   if (!j.playlist) fail("unavailable", "歌单不存在，或没有访问权限");
   const p = j.playlist;
   const info = model.playlist(p, currentId());
+  if (info.fixed) likedPlaylistId = info.id;
   const ids = playlistTrackIds(p, info.fixed);
   if (ids.length > 10000) fail("unsupported", "该歌单超过一万首，暂不支持一次载入，请拆分后再打开");
   const privileges = new Map((j.privileges || []).map((x) => [String(x.id), x]));
@@ -315,6 +318,29 @@ export async function isLiked({ ids = [] }) {
   if (!hasSession()) return Object.fromEntries(ids.map((x) => [x, false]));
   const set = new Set(await likedIds());
   return Object.fromEntries(ids.map((x) => [x, set.has(String(x))]));
+}
+
+export async function removeFromPlaylist({ id: playlistId, trackIds = [] }) {
+  requireAccount();
+  const pid = id(playlistId);
+  const list = (Array.isArray(trackIds) ? trackIds : [trackIds]).map(id);
+  if (!list.length) fail("invalid", "请选择要从歌单删除的歌曲");
+  let result = await api("/api/playlist/manipulate/tracks", {
+    op: "del", pid, trackIds: JSON.stringify(list), imme: "true",
+  }, { raw: true });
+  if (Number(result.code) === 512) {
+    result = await api("/api/playlist/manipulate/tracks", {
+      op: "del", pid, trackIds: JSON.stringify([...list, ...list]), imme: "true",
+    });
+  } else {
+    checkCode(result);
+  }
+  if (likedPageOrder?.playlistId === pid || likedPlaylistId === pid) {
+    likedPageOrder = undefined;
+    host.storage.remove("likedIds");
+    host.storage.remove("likedAt");
+  }
+  return true;
 }
 
 export async function like({ id: value, on }) {

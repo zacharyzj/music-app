@@ -158,7 +158,7 @@ fn scrolled_track_actions_and_tooltips() -> anyhow::Result<()> {
         ui.set_local_playlist_kind(LocalPlaylistKind::Favorites);
         window.take_snapshot()?;
         check_at(detail_x, local_y, Some("details"));
-        check_at(buttons[4], local_y, Some("unlike"));
+        check_at(buttons[4], local_y, Some("remove"));
         click(window, search_x, search_y);
         assert!(searches.take().is_empty());
         click(window, w as f32 - 220., toolbar_y);
@@ -301,5 +301,166 @@ fn scrolled_track_actions_and_tooltips() -> anyhow::Result<()> {
     click(window, 634., 130.);
     advance(160);
     assert_eq!(events.take(), [(0, "video".into())]);
+    Ok(())
+}
+
+#[test]
+fn playlist_remove_button_and_confirmation_dialog() -> anyhow::Result<()> {
+    let advance = test_clock()?;
+    let ui = AppWindow::new()?;
+    ui.show()?;
+    let window = ui.window();
+    window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+    ui.set_can_download(true);
+    ui.set_page_account_actions(true);
+    ui.set_heading("我的歌单".into());
+    ui.set_status("2 项".into());
+    let tracks = Rc::new(VecModel::from(vec![
+        Row {
+            resource: "netease:1".into(),
+            kind: "track".into(),
+            title: "不得不爱".into(),
+            subtitle: "潘玮柏 / 弦子".into(),
+            album: "高手".into(),
+            duration: "04:41".into(),
+            account_actions: true,
+            show_download: true,
+            liked: true,
+            download_hint: "下载到本地音乐库".into(),
+            ..Default::default()
+        },
+        Row {
+            resource: "netease:2".into(),
+            kind: "track".into(),
+            title: "Seve".into(),
+            subtitle: "Tez Cadey".into(),
+            album: "Seve".into(),
+            duration: "03:29".into(),
+            account_actions: true,
+            show_download: true,
+            liked: false,
+            download_hint: "下载到本地音乐库".into(),
+            ..Default::default()
+        },
+    ]));
+    ui.set_rows(tracks.clone().into());
+
+    let row_events = Rc::new(RefCell::new(Vec::new()));
+    let log = row_events.clone();
+    ui.on_row_action(move |i, action| log.borrow_mut().push((i, action.to_string())));
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let log = actions.clone();
+    ui.on_action(move |name| log.borrow_mut().push(name.to_string()));
+    let confirmations = Rc::new(RefCell::new(Vec::new()));
+    let log = confirmations.clone();
+    let weak = ui.as_weak();
+    ui.on_confirm_playlist_remove(move |confirmed| {
+        log.borrow_mut().push(confirmed);
+        if let Some(ui) = weak.upgrade() {
+            ui.set_show_remove_confirm(false);
+        }
+    });
+
+    window.set_size(PhysicalSize::new(1240, 820));
+    window.take_snapshot()?;
+
+    // Remote editable playlist: heart toggles like/unlike, close deletes from playlist for both liked and unliked rows.
+    ui.set_remote_playlist(true);
+    ui.set_playlist_can_remove(true);
+    ui.set_playlist_remove_hint("从歌单删除这首歌".into());
+    window.take_snapshot()?;
+    let row0_y = 212.;
+    let row1_y = 282.;
+    let heart_x = 1138.;
+    let close_x = 1188.;
+    click(window, heart_x, row0_y);
+    advance(160);
+    assert_eq!(row_events.take(), [(0, "unlike".to_owned())]);
+    click(window, close_x, row0_y);
+    advance(160);
+    assert_eq!(row_events.take(), [(0, "remove".to_owned())]);
+    click(window, close_x, row1_y);
+    advance(160);
+    assert_eq!(row_events.take(), [(1, "remove".to_owned())]);
+
+    // Pending removal disables the row's close button.
+    let mut pending = tracks.row_data(0).unwrap();
+    pending.remove_pending = true;
+    tracks.set_row_data(0, pending.clone());
+    window.take_snapshot()?;
+    click(window, close_x, row0_y);
+    advance(160);
+    assert!(row_events.take().is_empty());
+    pending.remove_pending = false;
+    tracks.set_row_data(0, pending);
+
+    // Non-editable remote playlist: close button is disabled even when the song is liked.
+    ui.set_playlist_can_remove(false);
+    ui.set_playlist_remove_hint("仅支持从自己创建的歌单删除".into());
+    window.take_snapshot()?;
+    click(window, close_x, row0_y);
+    advance(160);
+    assert!(row_events.take().is_empty());
+
+    // Confirmation dialog blocks global shortcuts, supports Escape, Cancel, and Confirm.
+    ui.set_playlist_can_remove(true);
+    ui.set_remove_confirm_title("从歌单删除歌曲".into());
+    ui.set_remove_confirm_message("确认把《Seve》从歌单「我的歌单」中删除？".into());
+    ui.set_remove_confirm_notice(
+        "提醒：此操作会直接从网易云音乐歌单中删除这首歌，不会影响「喜欢的歌曲」。".into(),
+    );
+    ui.set_show_remove_confirm(true);
+    window.take_snapshot()?;
+    if let Some(path) = std::env::var_os("MUSIC_REMOVE_CONFIRM_CAPTURE") {
+        let frame = window.take_snapshot()?;
+        image::save_buffer(
+            path,
+            frame.as_bytes(),
+            frame.width(),
+            frame.height(),
+            image::ColorType::Rgba8,
+        )?;
+    }
+    window.dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Space.into(),
+    });
+    window.dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Space.into(),
+    });
+    assert!(
+        actions.take().is_empty(),
+        "modal must block space playback shortcut"
+    );
+    window.dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Escape.into(),
+    });
+    window.dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Escape.into(),
+    });
+    assert_eq!(confirmations.take(), [false]);
+    assert!(!ui.get_show_remove_confirm());
+
+    // Click Cancel and Confirm buttons inside the centered 420px modal.
+    for (dark, w, h) in [(true, 1240, 820), (false, 720, 480)] {
+        ui.set_dark(dark);
+        window.set_size(PhysicalSize::new(w, h));
+        ui.set_show_remove_confirm(true);
+        window.take_snapshot()?;
+        let dialog_right = w as f32 / 2. + 210.;
+        let button_y = h as f32 / 2. + 74.;
+        // Confirm button is on the right edge (padding 20px, width ~82px).
+        click(window, dialog_right - 56., button_y);
+        advance(160);
+        assert_eq!(confirmations.take(), [true], "confirm click in {w}x{h}");
+        assert!(!ui.get_show_remove_confirm());
+
+        ui.set_show_remove_confirm(true);
+        window.take_snapshot()?;
+        // Cancel button sits 8px to the left of Confirm (width ~60px).
+        click(window, dialog_right - 134., button_y);
+        advance(160);
+        assert_eq!(confirmations.take(), [false], "cancel click in {w}x{h}");
+        assert!(!ui.get_show_remove_confirm());
+    }
     Ok(())
 }

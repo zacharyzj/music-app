@@ -50,7 +50,7 @@ globalThis.__dispatch=async(op,args,source)=>{
   if(op==='browse'&&!a.page&&a.id)a.page=a.id;
   if(typeof p[op]!=='function')throw Object.assign(new Error('插件不支持 '+op),{code:'unsupported'});
   const v=await p[op](a);
-  if(['account','signIn','signOut','stream','download','cloudUpload','lyrics','suggest','like','saveAlbum','isLiked','menuAction','trackMenu'].includes(op))return v??null;
+  if(['account','signIn','signOut','stream','download','cloudUpload','lyrics','suggest','like','saveAlbum','isLiked','menuAction','trackMenu','removeFromPlaylist'].includes(op))return v??null;
   let items=[],links=[],title=v?.title||({search:'搜索结果',liked:'喜欢的歌曲',playlists:'我的歌单',savedAlbums:'收藏专辑',recent:'最近播放'}[op]||'音乐');
   const add=container=>{for(const [kind,key]of Object.entries(plural))for(const x of(container?.[key]||[]))items.push(item(x,kind,source));for(const x of(container?.pages||[]))items.push({...item({...x,id:x.page},'browse',source),section:container.title||'',compact:container.compact===true});for(const x of(container?.links||[]))links.push({title:x.title||'',op:'browse',args:{page:x.page||''}})};
   let more=!!v?.more,offset=args.offset||0;
@@ -65,8 +65,12 @@ globalThis.__dispatch=async(op,args,source)=>{
   }else if(v?.sections){for(const s of v.sections)add(s);offset=0;}
   else {add(v);if(op==='album')title=v.album?.name||title;else if(op==='artist')title=v.artist?.name||title;else if(op==='playlist')title=v.name||title;}
   const heartbeatPlaylistId=(op==='liked'||op==='playlist') ? v?.heartbeatPlaylistId : undefined;
+  const playlistOwned=op==='playlist'&&typeof v?.mine==='boolean' ? v.mine : undefined;
+  const playlistFixed=op==='playlist'&&v?.fixed===true ? true : undefined;
+  const supportsPlaylistRemove=op==='playlist' ? typeof p.removeFromPlaylist==='function' : undefined;
+  const playlistEditable=op==='playlist' ? (v?.mine===true && typeof p.removeFromPlaylist==='function') : undefined;
   const tabs=v?.tabs?.map(x=>({title:x.title||'',op:'browse',args:{page:x.page||''}}));
-  return {title,items,links,tabs,more,offset,heartbeatPlaylistId};
+  return {title,items,links,tabs,more,offset,heartbeatPlaylistId,playlistOwned,playlistFixed,supportsPlaylistRemove,playlistEditable};
 };
 globalThis.__start=(id,op,args,source)=>{
   __results[id]={pending:true};

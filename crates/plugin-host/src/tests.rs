@@ -386,6 +386,136 @@ fn netease_heartbeat_mixes_owned_favorites_with_playable_new_tracks() {
 }
 
 #[test]
+fn netease_remove_from_playlist_reports_editability_retries_512_and_clears_fixed_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(upstream(), dir.path());
+    assert!(
+        s.call(Request::new(
+            "removeFromPlaylist",
+            json!({"id":"100","trackIds":["11"]}),
+        ))
+        .unwrap_err()
+        .to_string()
+        .contains("登录")
+    );
+    {
+        let mut host = s.host.borrow_mut();
+        host.storage.set("account", json!({"id":"7"})).unwrap();
+        host.storage
+            .set("cookies", json!({"MUSIC_U":"fixture"}))
+            .unwrap();
+        host.storage.set("likedIds", json!(["11", "12"])).unwrap();
+        host.storage
+            .set("likedAt", json!(9_999_999_999_999u64))
+            .unwrap();
+        host.fixture = Some(json!({
+            "v6/playlist/detail":{"responses":[
+                {"playlist":{"id":100,"userId":7,"specialType":0,"name":"自建歌单","tracks":[{"id":11,"name":"甲"}]}},
+                {"playlist":{"id":101,"userId":7,"specialType":5,"name":"喜欢的音乐","tracks":[{"id":11,"name":"甲"}]}},
+                {"playlist":{"id":102,"userId":8,"specialType":0,"name":"别人歌单","tracks":[{"id":11,"name":"甲"}]}}
+            ]},
+            "playlist/manipulate/tracks":{"responses":[
+                {"code":200},
+                {"code":512,"message":"retry"},
+                {"code":200},
+                {"code":502,"message":"无权限操作"},
+                {"code":200}
+            ]}
+        }));
+    }
+    let own = s
+        .call(Request::new("playlist", json!({"id":"100"})))
+        .unwrap();
+    assert_eq!(own["playlistOwned"], true);
+    assert!(own["playlistFixed"].is_null());
+    assert_eq!(own["supportsPlaylistRemove"], true);
+    assert_eq!(own["playlistEditable"], true);
+
+    let fixed = s
+        .call(Request::new("playlist", json!({"id":"101"})))
+        .unwrap();
+    assert_eq!(fixed["playlistOwned"], true);
+    assert_eq!(fixed["playlistFixed"], true);
+    assert_eq!(fixed["supportsPlaylistRemove"], true);
+    assert_eq!(fixed["playlistEditable"], true);
+
+    let foreign = s
+        .call(Request::new("playlist", json!({"id":"102"})))
+        .unwrap();
+    assert_eq!(foreign["playlistOwned"], false);
+    assert_eq!(foreign["supportsPlaylistRemove"], true);
+    assert_eq!(foreign["playlistEditable"], false);
+
+    assert!(
+        s.call(Request::new(
+            "removeFromPlaylist",
+            json!({"id":"100","trackIds":[]}),
+        ))
+        .is_err()
+    );
+    assert_eq!(
+        s.call(Request::new(
+            "removeFromPlaylist",
+            json!({"id":"100","trackIds":["11"]}),
+        ))
+        .unwrap(),
+        true
+    );
+    // Deleting from an ordinary playlist must keep the liked cache intact.
+    assert_eq!(s.host.borrow().storage.get("likedIds"), json!(["11", "12"]));
+    // Code 512 retries with duplicated trackIds and succeeds.
+    assert_eq!(
+        s.call(Request::new(
+            "removeFromPlaylist",
+            json!({"id":"100","trackIds":["12"]}),
+        ))
+        .unwrap(),
+        true
+    );
+    // Server errors propagate to the host.
+    assert!(
+        s.call(Request::new(
+            "removeFromPlaylist",
+            json!({"id":"100","trackIds":["13"]}),
+        ))
+        .unwrap_err()
+        .to_string()
+        .contains("无权限操作")
+    );
+    // Deleting from the fixed favorites playlist invalidates cached liked IDs.
+    assert_eq!(
+        s.call(Request::new(
+            "removeFromPlaylist",
+            json!({"id":"101","trackIds":["11"]}),
+        ))
+        .unwrap(),
+        true
+    );
+    assert!(s.host.borrow().storage.get("likedIds").is_null());
+    assert!(
+        s.host.borrow().fixture.as_ref().unwrap()["playlist/manipulate/tracks"]["responses"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // Older plugins without removeFromPlaylist report owned=true but editable=false.
+    let old_dir = tempfile::tempdir().unwrap();
+    let mut old = session(
+        module(
+            r#"export function playlist() { return { id: "100", name: "旧插件歌单", mine: true, tracks: [{ id: "11", name: "甲" }] }; }"#,
+        ),
+        old_dir.path(),
+    );
+    let page = old
+        .call(Request::new("playlist", json!({"id":"100"})))
+        .unwrap();
+    assert_eq!(page["playlistOwned"], true);
+    assert_eq!(page["supportsPlaylistRemove"], false);
+    assert_eq!(page["playlistEditable"], false);
+}
+
+#[test]
 fn trial_fallback_and_lyrics() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(upstream(), dir.path());

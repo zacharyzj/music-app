@@ -3,7 +3,7 @@ import { Theme } from "theme.slint";
 import { ContextClickArea, LibraryContextMenu } from "context-menu.slint";
 export { Theme }
 export enum TrackDownloadState { ready, queued, downloading, saved, retry }
-export struct Row {resource:string,title:string,subtitle:string,album:string,duration:string,kind:string,cover:image,disabled:bool,recommended:bool,show-video:bool,video-menu:string,download-blocked:bool,download-state:TrackDownloadState,download-hint:string,show-download:bool,account-actions:bool,liked:bool,like-pending:bool}
+export struct Row {resource:string,title:string,subtitle:string,album:string,duration:string,kind:string,cover:image,disabled:bool,recommended:bool,show-video:bool,video-menu:string,download-blocked:bool,download-state:TrackDownloadState,download-hint:string,show-download:bool,account-actions:bool,liked:bool,like-pending:bool,remove-pending:bool}
 export struct PluginRow { name: string, permissions: string, enabled: bool }
 export struct CatalogRow { title: string, description: string, permissions: string, action-label: string, can-install: bool }
 export struct DownloadRow { title:string, artist:string, status:string, fraction:float, active:bool, failed:bool }
@@ -81,14 +81,15 @@ component PlayerButton inherits IconButton {
 component ActionButton inherits Rectangle {
     in property <string> text;
     in property <bool> primary;
+    in property <bool> danger;
     in property <bool> enabled:true;
     callback clicked();
     min-width:60px;preferred-width:label.preferred-width+30px;horizontal-stretch:0;
     height:34px;border-radius:10px;
-    background:primary ? Theme.accent : touch.has-hover ? Theme.elevated.brighter(10%) : Theme.elevated;
+    background:danger ? (touch.has-hover ? #d45a6e : #c4465b) : primary ? Theme.accent : touch.has-hover ? Theme.elevated.brighter(10%) : Theme.elevated;
     opacity:enabled ? 1 : 0.4;
     animate background {duration:140ms;}
-    label:=Text {text:root.text;font-size:13px;font-weight:600;color:root.primary ? Theme.on-accent : Theme.ink;horizontal-alignment:center;vertical-alignment:center;}
+    label:=Text {text:root.text;font-size:13px;font-weight:600;color:root.danger ? #ffffff : root.primary ? Theme.on-accent : Theme.ink;horizontal-alignment:center;vertical-alignment:center;}
     touch:=TouchArea {enabled:root.enabled;mouse-cursor:pointer;clicked=>{root.clicked();}}
 }
 component PluginCard inherits Rectangle {
@@ -619,6 +620,14 @@ export component AppWindow inherits Window {
     in-out property <int> playlist-filter-index;
     callback playlist-filter-changed();
     in property <bool> remote-playlist;
+    in property <bool> playlist-can-remove;
+    in property <string> playlist-remove-hint;
+    private property <bool> playlist-remove-mode: root.local-playlist || root.remote-playlist || root.playlist-can-remove;
+    in-out property <bool> show-remove-confirm;
+    in property <string> remove-confirm-title;
+    in property <string> remove-confirm-message;
+    in property <string> remove-confirm-notice;
+    callback confirm-playlist-remove(bool);
     in property <ImportStep> import-step: closed;
     in property <bool> import-busy;
     in property <[string]> import-sources;
@@ -778,7 +787,7 @@ export component AppWindow inherits Window {
         width: root.width - self.x - (root.mobile-platform ? root.safe-area-insets.right : 0px);
         height: root.height - self.y - (root.mobile-platform ? root.safe-area-insets.bottom : 0px);
         capture-key-pressed(event) => {
-            if TextInputInterface.text-input-focused || root.show-download-quality || root.show-playlist-create || root.show-catalog || root.show-login || root.show-cloud-upload || root.import-step != ImportStep.closed
+            if TextInputInterface.text-input-focused || root.show-download-quality || root.show-playlist-create || root.show-remove-confirm || root.show-catalog || root.show-login || root.show-cloud-upload || root.import-step != ImportStep.closed
                 || event.modifiers.alt || event.modifiers.meta || (event.modifiers.control && event.modifiers.shift) {
                 return reject;
             }
@@ -1196,10 +1205,16 @@ export component AppWindow inherits Window {
                                             }
                                             if row.account-actions || root.local-playlist: ListIconButton {
                                                 width:root.compact ? 28px : 36px;icon:@image-url("icons/close.svg");
-                                                enabled:root.local-playlist-kind == LocalPlaylistKind.custom || row.kind == "album" || (row.liked && !row.like-pending);
-                                                description:row.kind == "album" ? "取消收藏专辑" : root.local-playlist-kind == LocalPlaylistKind.custom ? "从当前歌单移除" : row.like-pending ? "正在更新喜欢状态"
+                                                enabled:row.kind == "album" ? true
+                                                    : root.playlist-remove-mode ? (root.local-playlist || root.playlist-can-remove) && !row.remove-pending
+                                                    : row.liked && !row.like-pending;
+                                                description:row.kind == "album" ? "取消收藏专辑"
+                                                    : root.playlist-remove-mode ? (row.remove-pending ? "正在从歌单删除"
+                                                        : (root.local-playlist || root.playlist-can-remove) ? "从歌单删除这首歌"
+                                                        : root.playlist-remove-hint != "" ? root.playlist-remove-hint : "当前歌单不支持删除歌曲")
+                                                    : row.like-pending ? "正在更新喜欢状态"
                                                     : row.liked ? "从喜欢的歌曲移除" : "这首歌还没加入喜欢";
-                                                clicked=>{root.row-action(i,root.local-playlist-kind == LocalPlaylistKind.custom ? "remove" : "unlike");}
+                                                clicked=>{root.row-action(i, row.kind == "album" ? "unlike" : root.playlist-remove-mode ? "remove" : "unlike");}
                                                 context-request(x,y)=>{track-row.open-context(x,y);}
                                             }
                                         }
@@ -1613,6 +1628,49 @@ export component AppWindow inherits Window {
                         ActionButton {text:"创建并加入";primary:true;enabled:new-playlist-name.text != "";
                             clicked=>{create-playlist-dialog.submit();}
                         }
+                    }
+                }
+            }
+        }
+    }
+    if root.show-remove-confirm: Rectangle {
+        background:#00000080;
+        TouchArea {}
+        remove-confirm-dialog := FocusScope {
+            width:min(parent.width - 32px, 420px);
+            height:min(parent.height - 32px, remove-confirm-body.preferred-height);
+            x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;
+            init=>{self.focus();}
+            function finish(confirmed:bool) {
+                root.confirm-playlist-remove(confirmed);
+                keyboard.focus();
+            }
+            capture-key-pressed(event)=>{
+                if event.text == Key.Escape {self.finish(false);return accept;}
+                return reject;
+            }
+            Rectangle {
+                background:Theme.panel;border-radius:16px;border-width:1px;border-color:Theme.muted.with-alpha(0.25);
+                remove-confirm-body := VerticalLayout {padding:20px;spacing:12px;alignment:start;
+                    Text {text:root.remove-confirm-title;color:Theme.ink;font-size:19px;font-weight:600;wrap:word-wrap;min-width:0px;}
+                    Text {text:root.remove-confirm-message;color:Theme.ink;font-size:13px;wrap:word-wrap;min-width:0px;}
+                    if root.remove-confirm-notice != "": Rectangle {
+                        height:notice-body.preferred-height;
+                        border-radius:10px;
+                        background:Theme.dark ? #3a232b : #fdf1f3;
+                        border-width:1px;
+                        border-color:Theme.dark ? #e6a3ae55 : #c9566844;
+                        notice-body := VerticalLayout {padding:10px;
+                            Text {
+                                text:root.remove-confirm-notice;
+                                color:Theme.dark ? #f1bcc5 : #9a2f43;
+                                font-size:12px;wrap:word-wrap;min-width:0px;
+                            }
+                        }
+                    }
+                    HorizontalLayout {alignment:end;spacing:8px;
+                        ActionButton {text:"取消";clicked=>{remove-confirm-dialog.finish(false);}}
+                        ActionButton {text:"确认删除";danger:true;clicked=>{remove-confirm-dialog.finish(true);}}
                     }
                 }
             }

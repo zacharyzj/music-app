@@ -268,6 +268,7 @@ impl Workers {
                     | "playlist"
                     | "import-playlist"
                     | "playlists"
+                    | "removeFromPlaylist"
                     | "liked"
                     | "heartbeat"
                     | "like"

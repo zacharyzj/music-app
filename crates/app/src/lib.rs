@@ -12,6 +12,7 @@ mod lyrics;
 mod mini_player;
 mod navigation;
 mod playlist_import;
+mod playlist_remove;
 mod preferences;
 mod queue;
 mod resume;
@@ -90,6 +91,7 @@ struct UiState {
     page_tabs: Vec<Navigation>,
     items: Vec<Item>,
     local_playlist: local_playlist::LocalPlaylist,
+    playlist_remove: playlist_remove::PlaylistRemoveState,
     likes: HashMap<favorites::FavoriteKey, bool>,
     pending_likes: HashSet<favorites::FavoriteKey>,
     // The song shown in the player bar can differ from the queue cursor in heartbeat mode.
@@ -157,6 +159,7 @@ impl UiState {
             page_tabs: vec![],
             items: vec![],
             local_playlist: Default::default(),
+            playlist_remove: Default::default(),
             likes: HashMap::new(),
             pending_likes: HashSet::new(),
             now_playing: None,
@@ -324,6 +327,7 @@ impl UiState {
         ui.set_album_detail(false);
         ui.set_local_playlist_kind(LocalPlaylistKind::None);
         ui.set_remote_playlist(false);
+        self.clear_playlist_remove_page(ui);
         ui.set_has_error(false);
     }
 
@@ -369,6 +373,7 @@ impl UiState {
                 result.liked = item.kind == "track" && self.is_liked(&favorite);
                 result.like_pending =
                     item.kind == "track" && self.pending_likes.contains(&favorite);
+                result.remove_pending = self.is_remove_pending(item);
                 if ui.get_local_playlist() {
                     result.subtitle = [
                         Some(self.source_name(&item.key.source)),
@@ -481,15 +486,7 @@ impl UiState {
                     .find(|p| p.key.id == reply.args["id"].as_str().unwrap_or_default())
                     .map(|p| format!("歌单「{}」", p.title))
                     .unwrap_or_else(|| "歌单".into());
-                if reply.op == "removeFromPlaylist" {
-                    if self.page_source == "local"
-                        && self.last.op == "playlist"
-                        && self.last.args["id"] == reply.args["id"]
-                    {
-                        self.remove_visible_track(ui, &key);
-                    }
-                    format!("{title}已从{name}移除")
-                } else if changed == false {
+                if changed == false {
                     format!("{title}已在{name}中")
                 } else {
                     format!("{title}已加入{name}")
@@ -609,6 +606,7 @@ fn row(t: &Item, plugins: &[(Manifest, bool)]) -> Row {
         account_actions: true,
         liked: false,
         like_pending: false,
+        remove_pending: false,
         download_blocked: t.downloadable == Some(false),
         download_hint: if t.downloadable == Some(false) {
             "音乐源未开放这首歌的下载"
@@ -1095,7 +1093,13 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                     s.choose_download_quality(&ui, &job, &genr, item);
                 }
                 "open-track-folder" if item.kind == "track" && item.key.source == "local" => {
-                    send(&job, &genr, "local", "openTrackFolder", json!({"id":item.key.id}));
+                    send(
+                        &job,
+                        &genr,
+                        "local",
+                        "openTrackFolder",
+                        json!({"id":item.key.id}),
+                    );
                 }
                 "details" if item.kind == "track" => {
                     s.open_track_details(&ui, &job, item);
@@ -1103,7 +1107,8 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                 "open" | "watch" | "video" if item.kind == "track" => {
                     let video = action == "video";
                     if !playable(&item, &s.plugins)
-                        || (action != "open" && !has_capability(&s.plugins, &item.key.source, "video"))
+                        || (action != "open"
+                            && !has_capability(&s.plugins, &item.key.source, "video"))
                     {
                         return;
                     }
@@ -1120,7 +1125,18 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                     s.stop_heartbeat(&ui);
                     s.replace_queue_from_page(Some(&item.key));
                     refresh_queue(&ui, &s);
-                    play(&ui, &mut s, &job, &pc, item, if video { PlayKind::Video } else { PlayKind::Audio });
+                    play(
+                        &ui,
+                        &mut s,
+                        &job,
+                        &pc,
+                        item,
+                        if video {
+                            PlayKind::Video
+                        } else {
+                            PlayKind::Audio
+                        },
+                    );
                 }
                 "open" => {
                     genr.fetch_add(1, Ordering::Relaxed);
@@ -1162,14 +1178,8 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                         refresh_queue(&ui, &s);
                     }
                 }
-                "remove" if s.page_source == "local" && s.last.op == "playlist" => {
-                    send(
-                        &job,
-                        &genr,
-                        "local",
-                        "removeFromPlaylist",
-                        json!({"id":s.last.args["id"],"track":item.key.id,"source":item.key.source}),
-                    );
+                "remove" => {
+                    s.request_playlist_remove(&ui, item);
                 }
                 "like" | "unlike" if item.kind == "album" => {
                     send(
@@ -1185,6 +1195,16 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                 }
                 _ => {}
             }
+        }
+    });
+    let weak = ui.as_weak();
+    let st = state.clone();
+    let job = tx.clone();
+    let genr = generation.clone();
+    ui.on_confirm_playlist_remove(move |confirmed| {
+        if let Some(ui) = weak.upgrade() {
+            st.borrow_mut()
+                .confirm_playlist_remove(&ui, &job, &genr, confirmed);
         }
     });
     let st = state.clone();
@@ -1429,6 +1449,13 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                 ui.set_account_name("登录".into());
                 s.account_avatar = None;
                 ui.set_account_avatar(slint::Image::default());
+                if s.page_source == s.source && s.source != "local" {
+                    let remote_playlist = ui.get_remote_playlist();
+                    s.clear_playlist_remove_page(&ui);
+                    if remote_playlist {
+                        ui.set_playlist_remove_hint("仅支持从自己创建的歌单删除".into());
+                    }
+                }
                 if ui.get_video_feed() {
                     s.navigate(&ui, &job, &genr, 0);
                 }
@@ -1840,6 +1867,10 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                     s.finish_like(&ui, reply, &job, &genr);
                     continue;
                 }
+                if reply.op == "removeFromPlaylist" {
+                    s.finish_remove_from_playlist(&ui, reply);
+                    continue;
+                }
                 if reply.op == "isLiked" {
                     if reply.generation == favorites::TRACK_SCOPE
                         || reply.generation == genr.load(Ordering::Relaxed)
@@ -1882,7 +1913,7 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                 {
                     continue;
                 }
-                if matches!(reply.op.as_str(), "addToPlaylist" | "removeFromPlaylist") {
+                if reply.op == "addToPlaylist" {
                     s.finish_playlist_edit(&ui, reply);
                     continue;
                 }
@@ -2148,6 +2179,8 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                                             s.navigate(&ui, &job, &genr, ui.get_nav_index());
                                         } else if s.last.op == "liked" {
                                             send(&job, &genr, &s.source, "liked", json!({}));
+                                        } else if s.page_source == s.source && s.last.op == "playlist" {
+                                            send(&job, &genr, &s.source, "playlist", s.last.args.clone());
                                         } else {
                                             s.request_likes(&job, &genr, &s.items);
                                         }
@@ -2232,6 +2265,7 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                             let tabs: Vec<Navigation> =
                                 serde_json::from_value(v["tabs"].clone()).unwrap_or_default();
                             let heartbeat_id = v["heartbeatPlaylistId"].clone();
+                            let playlist_meta = playlist_remove::PlaylistPageMeta::from_value(&v);
                             if let Ok(mut page) = serde_json::from_value::<Page>(v) {
                                 if reply.source != s.page_source
                                     || (page.offset > 0
@@ -2291,6 +2325,12 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                                 );
                                 ui.set_remote_playlist(
                                     reply.op == "playlist" && reply.source != "local",
+                                );
+                                s.apply_playlist_remove_page(
+                                    &ui,
+                                    &reply.source,
+                                    &reply.op,
+                                    &playlist_meta,
                                 );
                                 ui.set_cards(
                                     !page.items.is_empty()

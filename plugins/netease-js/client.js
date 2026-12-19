@@ -50,6 +50,16 @@ function webParams(data) {
     encSecKey: (power * reversed % modulus).toString(16).padStart(256, "0")};
 }
 
+export function checkCode(result) {
+  const code = Number(result.code ?? 200);
+  if (code !== 200) {
+    if ([301, 302, 401].includes(code)) fail("signIn", "网易云登录已失效，请重新登录");
+    if (code === -462 || code === 405) fail("failed", "网易云要求安全验证，请先在网易云官方客户端完成验证，再稍后扫码重试");
+    fail("failed", t("网易云请求失败（{code}）：{message}", { code, message: String(result.message || result.msg || t("请稍后重试")).slice(0, 180) }));
+  }
+  return result;
+}
+
 export async function api(path, data = {}, options = {}) {
   if (!/^\/api\/[A-Za-z0-9/_-]+$/.test(path)) fail("failed", "无效的接口路径");
   const jar = options.cookies ?? session();
@@ -101,13 +111,8 @@ export async function api(path, data = {}, options = {}) {
       .replace(/("(?:songId|resourceId)"\s*:\s*)(\d+)(?=\s*[,}])/g, '$1"$2"')) : await response.json();
   }
   catch (_) { fail("failed", "网易云返回了无法识别的响应，请稍后重试", true); }
-  const code = Number(result.code ?? 200);
   // 扫码的等待、已扫码、过期状态不是通用接口错误。
-  if (!options.raw && code !== 200) {
-    if ([301, 302, 401].includes(code)) fail("signIn", "网易云登录已失效，请重新登录");
-    if (code === -462 || code === 405) fail("failed", "网易云要求安全验证，请先在网易云官方客户端完成验证，再稍后扫码重试");
-    fail("failed", t("网易云请求失败（{code}）：{message}", { code, message: String(result.message || result.msg || t("请稍后重试")).slice(0, 180) }));
-  }
+  if (!options.raw) checkCode(result);
   const setCookies = response.headers.getSetCookie();
   const cookies = { ...jar };
   for (const line of setCookies) {

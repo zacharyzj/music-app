@@ -143,7 +143,7 @@ impl UiState {
         jobs: &mpsc::Sender<Job>,
         track: &Item,
         on: bool,
-    ) {
+    ) -> bool {
         let key = FavoriteKey::of(track);
         if self.supports_favorites(key.owner()) && self.pending_likes.insert(key.clone()) {
             self.refresh_hearts(ui);
@@ -155,7 +155,9 @@ impl UiState {
                 }
             }
             send_favorite(jobs, key.owner(), "like", args);
+            return true;
         }
+        false
     }
 
     pub(super) fn finish_like_query(&mut self, ui: &AppWindow, reply: Reply) {
@@ -190,6 +192,7 @@ impl UiState {
         if !self.pending_likes.remove(&key) {
             return;
         }
+        let removed_from = self.playlist_remove.pending_favorites.remove(&key);
         let title = self
             .items
             .iter()
@@ -201,6 +204,7 @@ impl UiState {
                     .filter(|t| FavoriteKey::of(t) == key)
                     .map(|t| t.title.clone())
             })
+            .or_else(|| removed_from.as_ref().map(|(_, title)| title.clone()))
             .map_or_else(|| "这首歌".into(), |name| format!("《{name}》"));
         let message = match reply.value {
             Ok(_) => {
@@ -209,8 +213,10 @@ impl UiState {
                 let favorites_page = self.page_source == key.owner()
                     && (self.last.op == "liked"
                         || (self.last.op == "playlist"
-                            && !ui.get_heartbeat_playlist_id().is_empty()
-                            && self.last.args["id"] == ui.get_heartbeat_playlist_id().as_str()));
+                            && (self.playlist_remove.fixed_favorites
+                                || (!ui.get_heartbeat_playlist_id().is_empty()
+                                    && self.last.args["id"]
+                                        == ui.get_heartbeat_playlist_id().as_str()))));
                 if favorites_page {
                     if !on {
                         self.remove_visible_track(ui, &key.track);
@@ -222,11 +228,27 @@ impl UiState {
                 }
                 if on {
                     format!("已喜欢{title}")
+                } else if let Some((playlist_title, _)) = removed_from {
+                    if playlist_title.trim().is_empty() {
+                        format!("已从当前歌单删除{title}")
+                    } else {
+                        format!("已从「{}」删除{title}", playlist_title.trim())
+                    }
                 } else {
                     format!("已取消喜欢{title}")
                 }
             }
-            Err(error) => format!("{title}操作失败 · {error}"),
+            Err(error) => {
+                if let Some((playlist_title, _)) = removed_from {
+                    if playlist_title.trim().is_empty() {
+                        format!("从歌单删除{title}失败 · {error}")
+                    } else {
+                        format!("从「{}」删除{title}失败 · {error}", playlist_title.trim())
+                    }
+                } else {
+                    format!("{title}操作失败 · {error}")
+                }
+            }
         };
         self.refresh_hearts(ui);
         ui.invoke_notify_row(message.into());
@@ -242,11 +264,15 @@ impl UiState {
             let key = FavoriteKey::of(item);
             let liked = self.is_liked(&key);
             let pending = self.pending_likes.contains(&key);
+            let remove_pending = self.is_remove_pending(item);
             if let Some(mut row) = rows.row_data(i)
-                && (row.liked != liked || row.like_pending != pending)
+                && (row.liked != liked
+                    || row.like_pending != pending
+                    || row.remove_pending != remove_pending)
             {
                 row.liked = liked;
                 row.like_pending = pending;
+                row.remove_pending = remove_pending;
                 rows.set_row_data(i, row);
             }
         }

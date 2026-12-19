@@ -44,7 +44,7 @@ LICENSE
 
 ## 业务导出
 
-支持 `search`、`suggest`、`home`、`browse`、`album`、`artist`、`playlist`、`playlists`、`liked`、`like`、`savedAlbums`、`saveAlbum`、`recent`、`stream`、`lyrics`、`account`、`signIn`、`signOut`。
+支持 `search`、`suggest`、`home`、`browse`、`album`、`artist`、`playlist`、`playlists`、`removeFromPlaylist`、`liked`、`like`、`savedAlbums`、`saveAlbum`、`recent`、`stream`、`lyrics`、`account`、`signIn`、`signOut`。当插件导出 `removeFromPlaylist({ id, trackIds })` 且 `playlist({ id })` 返回 `mine: true` 时，播放器在歌单行启用「从歌单删除这首歌」并弹出二次确认。
 
 搜索使用 YPM 的 `tracks/albums/artists/playlists`，宿主自动转换为应用中的 Item 和 ResourceKey，ID 保持字符串。源 ID 由应用覆盖，不能冒充其他源。`sections` 展平成列表；分段链接转换为页面按钮。云盘的下一页通过 `browse({page:"cloud:50"})` 等链接访问，不能把它当作 `offset/more` 累加页。
 
