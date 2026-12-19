@@ -84,7 +84,7 @@ async function following(page, mid, pn, status) {
   const rows = list(data.list, data.total);
   const pages = rows.filter(s => validId(s?.season_id) && s.title).map(s => ({
     page:tabs[status].page + ":" + s.season_id,
-    name:plain(s.title),
+    name:plain(s.title), videoMenu:"标记状态",
     imageUrl:mediaUrl(s.horizontal_cover_16_9) || mediaUrl(s.cover),
     owner:[s.is_new ? "有更新" : "", s.new_ep?.index_show, typeof s.progress === "string" && s.progress, s.badge]
       .filter(Boolean).join(" · "),

@@ -1,14 +1,14 @@
 use super::*;
 
 pub(super) fn label(item: &Item, plugins: &[(Manifest, bool)]) -> slint::SharedString {
-    if item.kind != "track" || !has_capability(plugins, &item.key.source, "videoMenu") {
+    if !has_capability(plugins, &item.key.source, "videoMenu") {
         return Default::default();
     }
-    // Older saved queue entries have no menu label.
-    if item.video_menu.is_empty() {
-        "收藏 / 标记".into()
-    } else {
-        item.video_menu.as_str().into()
+    match item.kind.as_str() {
+        // Only tracks from older saved queues need a fallback. Folders opt in explicitly.
+        "track" if item.video_menu.is_empty() => "收藏 / 标记".into(),
+        "track" | "browse" => item.video_menu.as_str().into(),
+        _ => Default::default(),
     }
 }
 
@@ -78,14 +78,6 @@ impl VideoMenu {
     }
 
     pub fn finish(&mut self, ui: &AppWindow, reply: Reply) {
-        if reply.op == "menuAction" {
-            let message = match reply.value {
-                Ok(value) => value["message"].as_str().unwrap_or("操作完成").to_owned(),
-                Err(e) => format!("操作失败 · {e}"),
-            };
-            ui.invoke_notify_row(message.into());
-            return;
-        }
         if reply.generation != self.ticket
             || !self.target.as_ref().is_some_and(|key| {
                 key.source == reply.source && reply.args["track"]["id"] == key.id
@@ -120,6 +112,55 @@ impl VideoMenu {
     }
 }
 
+impl UiState {
+    pub(super) fn finish_video_action(
+        &mut self,
+        ui: &AppWindow,
+        reply: Reply,
+        jobs: &mpsc::Sender<Job>,
+        generation: &AtomicU64,
+    ) {
+        let value = match reply.value {
+            Ok(value) => value,
+            Err(e) => {
+                ui.invoke_notify_row(format!("操作失败 · {e}").into());
+                return;
+            }
+        };
+        ui.invoke_notify_row(value["message"].as_str().unwrap_or("操作完成").into());
+        if value["removeFromPage"] != true
+            || self.page_source != reply.source
+            || self.last.op != "browse"
+        {
+            return;
+        }
+        // The response can arrive after a tab change. Match the original page key, never a row index.
+        let Some(index) = self.items.iter().position(|item| {
+            item.kind == "browse"
+                && item.key.source == reply.source
+                && reply.args["track"]["id"] == item.key.id
+        }) else {
+            return;
+        };
+        self.items.remove(index);
+        self.update_rows(ui);
+        ui.set_status(format!("{} 项", self.items.len()).into());
+        if ui.get_more() {
+            // The next page's first item shifted into the last loaded page. Refill that
+            // page without discarding the rest of the grid or resetting its scroll position.
+            self.next_offset = self.last.args["offset"].as_u64().unwrap_or(0);
+            ui.set_busy(true);
+            send(
+                jobs,
+                generation,
+                &reply.source,
+                "browse",
+                self.last.args.clone(),
+            );
+        }
+    }
+}
+
 pub(super) fn install(ui: &AppWindow, state: Rc<RefCell<UiState>>, jobs: mpsc::Sender<Job>) {
     let window = ui.as_weak();
     let selection = state.clone();
@@ -140,6 +181,7 @@ pub(super) fn install(ui: &AppWindow, state: Rc<RefCell<UiState>>, jobs: mpsc::S
             s.items.get(index as usize)
         };
         if let Some(item) = item
+            && !item.unavailable
             && !label(item, &s.plugins).is_empty()
         {
             s.video_menu.open(&ui, &jobs, item);

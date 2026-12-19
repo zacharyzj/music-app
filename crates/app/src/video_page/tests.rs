@@ -375,6 +375,119 @@ fn video_menu_keeps_the_selected_target_and_ignores_closed_menus() -> Result<()>
 }
 
 #[test]
+fn season_menu_updates_only_the_matching_tab_and_refills_the_last_page() -> Result<()> {
+    let _clock = crate::test_ui::test_clock()?;
+    let ui = AppWindow::new()?;
+    ui.set_video_feed(true);
+    ui.set_more(true);
+    let mut s = state()?;
+    s.page_source = "video-source".into();
+    s.last = Request::new("browse", json!({"page":"bangumi:s2","offset":50}));
+    s.next_offset = 100;
+    let season = |id: &str| Item {
+        kind: "browse".into(),
+        key: ResourceKey {
+            source: "video-source".into(),
+            id: id.into(),
+        },
+        video_menu: "标记状态".into(),
+        ..Default::default()
+    };
+    s.items = vec![season("bangumi:s2:77"), season("bangumi:s2:88")];
+    assert!(row(&s.items[0], &s.plugins).video_menu.is_empty());
+    s.plugins[0].0.capabilities.push("videoMenu".into());
+    let mut folder = season("favorites:56");
+    folder.video_menu.clear();
+    assert!(row(&folder, &s.plugins).video_menu.is_empty());
+    let card = row(&s.items[0], &s.plugins);
+    assert!(!card.show_video);
+    assert_eq!(card.video_menu, "标记状态");
+    let s = Rc::new(RefCell::new(s));
+    let (tx, rx) = mpsc::channel();
+    let generation = AtomicU64::new(8);
+    video_menu::install(&ui, s.clone(), tx.clone());
+    ui.invoke_open_video_menu(0);
+    let read = rx.try_recv()?;
+    assert_eq!(read.request.args["track"]["id"], "bangumi:s2:77");
+    s.borrow_mut().video_menu.finish(
+        &ui,
+        reply(read, Ok(json!([{"id":"status:3","title":"标记为看过"}]))),
+    );
+    ui.invoke_choose_video_menu(0);
+    let write = rx.try_recv()?;
+    assert_eq!(write.request.args["id"], "status:3");
+    let mut s = s.borrow_mut();
+    let mut tail = Page {
+        offset: 50,
+        items: vec![season("bangumi:s2:88"), season("bangumi:s2:99")],
+        ..Default::default()
+    };
+    assert!(!s.accept_page("video-source", "browse", &mut tail));
+    s.finish_video_action(
+        &ui,
+        reply(write, Ok(json!({"removeFromPage":true}))),
+        &tx,
+        &generation,
+    );
+    assert_eq!(ui.get_rows().row_count(), 1);
+    assert_eq!(s.items[0].key.id, "bangumi:s2:88");
+    let reload = rx.try_recv()?;
+    assert_eq!(reload.request.args, s.last.args);
+    assert_eq!(reload.generation, 8);
+    let mut pending = Page {
+        offset: 100,
+        ..Default::default()
+    };
+    assert!(!s.accept_page("video-source", "browse", &mut pending));
+    assert!(s.accept_page("video-source", "browse", &mut tail));
+    assert_eq!(tail.items.len(), 1);
+    assert_eq!(tail.items[0].key.id, "bangumi:s2:99");
+    Ok(())
+}
+
+#[test]
+fn rejected_or_late_season_actions_do_not_remove_other_cards() -> Result<()> {
+    let _clock = crate::test_ui::test_clock()?;
+    let ui = AppWindow::new()?;
+    let mut s = state()?;
+    s.page_source = "video-source".into();
+    s.last = Request::new("browse", json!({"page":"drama"}));
+    let mut item = track(&s.page_source);
+    item.kind = "browse".into();
+    item.key.id = "drama:77".into();
+    s.items.push(item);
+    let (tx, rx) = mpsc::channel();
+    let generation = AtomicU64::new(1);
+    let action = |id: &str, value| {
+        reply(
+            Job {
+                source: "video-source".into(),
+                request: Request::new("menuAction", json!({"track":{"id":id}})),
+                generation: 1,
+            },
+            value,
+        )
+    };
+    for result in [
+        action("drama:77", Err("请求失败".into())),
+        action("drama:77", Ok(json!({"message":"已标记为在看"}))),
+        action("drama:s1:77", Ok(json!({"removeFromPage":true}))),
+    ] {
+        s.finish_video_action(&ui, result, &tx, &generation);
+        assert_eq!(s.items.len(), 1);
+    }
+    s.finish_video_action(
+        &ui,
+        action("drama:77", Ok(json!({"removeFromPage":true}))),
+        &tx,
+        &generation,
+    );
+    assert!(s.items.is_empty());
+    assert!(rx.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
 fn video_status_tab_stays_selected_after_loading_more() -> Result<()> {
     let _clock = crate::test_ui::test_clock()?;
     let ui = AppWindow::new()?;

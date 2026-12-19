@@ -182,7 +182,10 @@ component VideoCard inherits Rectangle {
     in property <bool> mobile;
     callback action(string);
     callback menu(length, length);
+    callback video-menu(length, length);
     private property <bool> video: root.entry.kind == "track" && root.entry.show-video;
+    private property <bool> has-menu: root.entry.video-menu != "";
+    private property <length> menu-size: root.mobile ? 36px : 32px;
     height: poster.height + 80px;
     opacity: root.entry.disabled ? 0.5 : 1;
     accessible-role: button;
@@ -210,26 +213,28 @@ component VideoCard inherits Rectangle {
         }
     }
     Text {
-        y: poster.height + 6px; height: 39px; width: root.width; vertical-alignment: top;
+        x: 0px; y: poster.height + 6px; height: 39px;
+        width: root.width - (root.has-menu ? root.menu-size : 0px); vertical-alignment: top;
         text: root.entry.title; color: touch.has-hover ? Theme.accent : Theme.ink;
         font-size: 14px; font-weight: 600; wrap: word-wrap; overflow: elide;
     }
     touch := ContextClickArea {
         enabled: !root.entry.disabled; mouse-cursor: pointer;
         clicked => { root.action(root.video ? "watch" : "open"); }
-        context-request(x,y) => { if root.video && !root.mobile { root.menu(x,y); } }
-    }
-    if root.video && root.entry.video-menu != "": Rectangle {
-        x: parent.width - self.width - 6px; y: 6px;
-        width: action-label.preferred-width + 18px; height: 28px; border-radius: 8px;
-        background: menu-touch.has-hover ? Theme.accent : #101014c0;
-        accessible-role: button; accessible-label: root.entry.video-menu;
-        accessible-action-default => { root.action("video-menu"); }
-        action-label := Text {
-            text: root.entry.video-menu; font-size: 12px; color: white;
-            horizontal-alignment: center; vertical-alignment: center;
+        context-request(x,y) => {
+            if root.video && !root.mobile { root.menu(x,y); }
+            else if root.has-menu && !root.mobile { root.video-menu(x,y); }
         }
-        menu-touch := TouchArea {mouse-cursor: pointer; clicked => { root.action("video-menu"); }}
+    }
+    if root.has-menu: ListIconButton {
+        x: root.width - self.width; y: poster.height;
+        width: root.menu-size; height: root.menu-size;
+        icon: @image-url("icons/more-vertical.svg"); foreground: Theme.muted;
+        description: root.entry.video-menu; enabled: !root.entry.disabled;
+        clicked => {
+            root.video-menu(self.absolute-position.x + self.width, self.absolute-position.y + self.height / 2);
+        }
+        context-request(x,y) => { self.clicked(); }
     }
     HorizontalLayout {
         y: poster.height + 44px; height: 32px; width: root.width; spacing: 2px;
@@ -261,6 +266,7 @@ component VideoGrid inherits ListView {
     in property <string> next-label;
     callback action(int, string);
     callback menu(int, length, length);
+    callback video-menu(int, length, length);
     callback load-more();
     private property <int> columns: self.width < 320px ? 1 : self.width < 630px ? 2 : self.width < 900px ? 3 : self.width < 1180px ? 4 : 5;
     private property <length> gap: self.mobile ? 10px : 16px;
@@ -284,6 +290,7 @@ component VideoGrid inherits ListView {
                 y: 0px; width: parent.width; entry: root.rows[index]; mobile: root.mobile;
                 action(name) => { root.action(index, name); }
                 menu(x,y) => { root.menu(index,x,y); }
+                video-menu(x,y) => { root.video-menu(index,x,y); }
             }
         }
         if line == root.lines: HorizontalLayout {
@@ -745,6 +752,7 @@ export component AppWindow inherits Window {
     callback video-option(string,int);
     in property <string> current-video-menu;
     in property <bool> show-video-menu;
+    private property <{x:length, y:length, browse:bool}> video-menu-anchor;
     in property <string> video-menu-title;
     in property <[VideoChoice]> video-choices;
     callback open-video-menu(int);
@@ -1055,7 +1063,11 @@ export component AppWindow inherits Window {
                             content-y <=> root.video-scroll-y;
                             failed: root.has-error; next-label: root.next-label;
                             load-more => { root.action("more"); }
-                            action(i,name) => { if name == "video-menu" { root.open-video-menu(i); } else { root.row-action(i,name); } }
+                            action(i,name) => { root.row-action(i,name); }
+                            video-menu(i,x,y) => {
+                                root.video-menu-anchor = { x: x, y: y, browse: root.rows[i].kind == "browse" };
+                                root.open-video-menu(i);
+                            }
                             menu(i,x,y) => { library-menu.open(x,y,i,false); }
                         }
                         if !root.video-feed&&root.rows.length==0&&!root.busy: empty-panel:=Rectangle {border-radius:20px;background:Theme.panel;
@@ -1496,23 +1508,36 @@ export component AppWindow inherits Window {
         open-track-folder(row)=>{root.row-action(row,"open-track-folder");}
     }
     if root.show-video-menu: Rectangle {
-        background: #75000000;
+        background: menu.anchored ? transparent : #75000000;
         TouchArea { clicked => { root.choose-video-menu(-1); } }
         menu := FocusScope {
-            width: min(parent.width - 32px, 340px);
-            height: min(parent.height - 64px, 76px + max(1, root.video-choices.length) * 44px);
-            x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+            property <bool> anchored: !root.video-page;
+            property <bool> compact-menu: self.anchored && root.video-menu-anchor.browse;
+            property <length> anchor-y: min(root.video-menu-anchor.y, parent.height - 8px);
+            property <length> row-height: self.anchored && !root.mobile-platform ? 40px : 44px;
+            property <length> below: parent.height - self.anchor-y - 28px;
+            property <length> above: self.anchor-y - 28px;
+            width: min(parent.width - 16px, self.compact-menu ? 144px : self.anchored ? 216px : 340px);
+            height: min(self.anchored ? max(self.above, self.below) : parent.height - 64px,
+                (self.anchored ? 12px : 76px) + max(1, root.video-choices.length) * self.row-height);
+            x: self.anchored ? clamp(root.video-menu-anchor.x - self.width, 8px, parent.width - self.width - 8px)
+                : (parent.width - self.width)/2;
+            y: !self.anchored ? (parent.height - self.height)/2
+                : self.height <= self.below ? self.anchor-y + 20px : self.anchor-y - 20px - self.height;
             init => { self.focus(); }
             key-pressed(event) => {
                 if event.text == Key.Escape { root.choose-video-menu(-1); return accept; }
                 return reject;
             }
             Rectangle {
-                background: Theme.panel; border-radius: 16px;
+                background: Theme.panel; border-radius: menu.anchored ? 10px : 16px;
+                border-color: Theme.muted.with-alpha(0.27); border-width: menu.anchored ? 1px : 0px;
+                drop-shadow-blur: menu.anchored ? 16px : 0px;
+                drop-shadow-offset-y: 4px; drop-shadow-color: #00000030;
                 TouchArea {}
                 VerticalLayout {
-                    padding: 14px; spacing: 8px;
-                    HorizontalLayout {
+                    padding: menu.anchored ? 6px : 14px; spacing: 8px;
+                    if !menu.anchored: HorizontalLayout {
                         height: 32px; spacing: 10px;
                         Text {
                             text: root.video-menu-title; color: Theme.ink;
@@ -1527,14 +1552,16 @@ export component AppWindow inherits Window {
                     if root.video-choices.length > 0: ListView {
                         min-height: 0px; vertical-stretch: 1;
                         for choice[i] in root.video-choices: Rectangle {
-                            height: 44px; border-radius: 8px;
+                            height: menu.row-height; border-radius: 8px;
                             background: choice.selected || area.has-hover ? Theme.elevated : transparent;
                             accessible-role: button; accessible-label: choice.title;
+                            accessible-enabled: !choice.selected;
                             accessible-action-default => { if !choice.selected { root.choose-video-menu(i); } }
                             HorizontalLayout {
                                 padding-left: 12px; padding-right: 12px;
                                 Text {
-                                    text: choice.title; color: choice.selected ? Theme.accent : Theme.ink;
+                                    text: choice.title; color: choice.selected || area.has-hover ? Theme.accent : Theme.ink;
+                                    horizontal-alignment: menu.compact-menu ? center : left;
                                     vertical-alignment: center; min-width: 0px; overflow: elide; horizontal-stretch: 1;
                                 }
                                 if choice.selected: Glyph {source: @image-url("icons/check.svg"); tint: Theme.accent;}

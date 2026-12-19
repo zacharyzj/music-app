@@ -300,6 +300,7 @@ impl UiState {
     }
 
     fn clear_page(&mut self, ui: &AppWindow) {
+        self.video_menu.close(ui);
         self.resume_heartbeat = None;
         self.items.clear();
         self.local_playlist = Default::default();
@@ -329,6 +330,29 @@ impl UiState {
         ui.set_remote_playlist(false);
         self.clear_playlist_remove_page(ui);
         ui.set_has_error(false);
+    }
+
+    fn accept_page(&self, source: &str, op: &str, page: &mut Page) -> bool {
+        if source != self.page_source {
+            return false;
+        }
+        if self.last.op != op {
+            return true;
+        }
+        let last = self.last.args["offset"].as_u64().unwrap_or(0);
+        if op != "browse" || self.next_offset != last {
+            return page.offset == 0 || page.offset != last;
+        }
+        // A card action can move the cursor back to the last page. Ignore an in-flight
+        // "more" reply until that page has been refilled, without cancelling cover loads.
+        if page.offset != last {
+            return false;
+        }
+        if last > 0 {
+            let visible: HashSet<_> = self.items.iter().map(|item| &item.key).collect();
+            page.items.retain(|item| !visible.contains(&item.key));
+        }
+        true
     }
 
     fn update_rows(&self, ui: &AppWindow) {
@@ -1800,8 +1824,12 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                 }
             }
             while let Ok(reply) = out_rx.try_recv() {
-                if matches!(reply.op.as_str(), "trackMenu" | "menuAction") {
+                if reply.op == "trackMenu" {
                     s.video_menu.finish(&ui, reply);
+                    continue;
+                }
+                if reply.op == "menuAction" {
+                    s.finish_video_action(&ui, reply, &job, &genr);
                     continue;
                 }
                 if reply.op == "resolve" && reply.args["inline"].is_u64() {
@@ -2267,11 +2295,7 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                             let heartbeat_id = v["heartbeatPlaylistId"].clone();
                             let playlist_meta = playlist_remove::PlaylistPageMeta::from_value(&v);
                             if let Ok(mut page) = serde_json::from_value::<Page>(v) {
-                                if reply.source != s.page_source
-                                    || (page.offset > 0
-                                        && s.last.op == reply.op
-                                        && s.last.args["offset"].as_u64() == Some(page.offset))
-                                {
+                                if !s.accept_page(&reply.source, &reply.op, &mut page) {
                                     continue;
                                 }
                                 s.last = Request::new(&reply.op, reply.args.clone());
