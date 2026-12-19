@@ -4,7 +4,7 @@ members = ["crates/core", "crates/plugin-sdk", "crates/plugin-host", "crates/lib
 default-members = ["crates/app"]
 
 [workspace.package]
-version = "0.2.34"
+version = "0.2.35"
 edition = "2024"
 
 [workspace.dependencies]
