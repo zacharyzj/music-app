@@ -1,16 +1,20 @@
 #[cfg(target_os = "android")]
 mod android;
+mod browse;
 mod cloud_upload;
 mod covers;
 mod download;
 mod favorites;
 mod heartbeat;
+mod library_scan;
 mod local_playlist;
 mod login;
 mod lyrics;
 #[cfg(windows)]
 mod mini_player;
 mod navigation;
+#[cfg(all(test, feature = "ui-smoke"))]
+mod performance;
 mod playlist_import;
 mod playlist_remove;
 mod preferences;
@@ -100,6 +104,7 @@ struct UiState {
     checking_current_like: bool,
     next_offset: u64,
     queue: Queue,
+    queue_covers: Rc<covers::QueueCovers>,
     normalize: bool,
     heartbeat: Option<heartbeat::Heartbeat>,
     heartbeat_generation: u64,
@@ -133,6 +138,15 @@ fn has_capability(plugins: &[(Manifest, bool)], id: &str, cap: &str) -> bool {
 }
 
 impl UiState {
+    fn accepts_reply(&self, reply: &Reply, page: u64) -> bool {
+        match reply.op.as_str() {
+            "resolve" | "lyrics" => reply.generation == self.play_generation,
+            "plugins" | "signOut" | "install" | "toggle" | "remove" | "openPlaylistFolder"
+            | "openTrackFolder" | "persist-downloads" | "saveAlbum" => true,
+            _ => reply.generation == page,
+        }
+    }
+
     fn accepts_account(&self, source: &str, generation: u64) -> bool {
         source == self.source && generation >= self.account_generation
     }
@@ -167,6 +181,7 @@ impl UiState {
             checking_current_like: false,
             next_offset: 0,
             queue,
+            queue_covers: Default::default(),
             normalize: false,
             heartbeat: None,
             heartbeat_generation: 0,
@@ -239,6 +254,7 @@ impl UiState {
     }
 
     fn engine_failed(&mut self, ui: &AppWindow, message: &str) {
+        ui.set_resolving(false);
         self.stop_heartbeat(ui);
         self.failed_queue_tracks = None;
         self.loaded = None;
@@ -299,176 +315,6 @@ impl UiState {
         ui.invoke_notify_row(message.into());
     }
 
-    fn clear_page(&mut self, ui: &AppWindow) {
-        self.video_menu.close(ui);
-        self.resume_heartbeat = None;
-        self.items.clear();
-        self.local_playlist = Default::default();
-        ui.set_playlist_query("".into());
-        ui.set_playlist_filter_index(0);
-        let current = self.now_playing.as_ref().map(favorites::FavoriteKey::of);
-        self.likes
-            .retain(|key, _| current.as_ref() == Some(key) || self.pending_likes.contains(key));
-        self.next_offset = 0;
-        self.page_source = self.source.clone();
-        self.online = None;
-        ui.set_can_filter(false);
-        self.page_links.clear();
-        ui.set_online_sources(ModelRc::default());
-        ui.set_page_links(ModelRc::default());
-        ui.set_page_tabs(ModelRc::default());
-        ui.set_rows(ModelRc::default());
-        ui.set_heartbeat_playlist_id("".into());
-        ui.set_page_has_video(false);
-        ui.set_more(false);
-        ui.set_next_label("加载更多".into());
-        ui.set_search_page(false);
-        ui.set_can_download(false);
-        ui.set_home_page(false);
-        ui.set_album_detail(false);
-        ui.set_local_playlist_kind(LocalPlaylistKind::None);
-        ui.set_remote_playlist(false);
-        self.clear_playlist_remove_page(ui);
-        ui.set_has_error(false);
-    }
-
-    fn accept_page(&self, source: &str, op: &str, page: &mut Page) -> bool {
-        if source != self.page_source {
-            return false;
-        }
-        if self.last.op != op {
-            return true;
-        }
-        let last = self.last.args["offset"].as_u64().unwrap_or(0);
-        if op != "browse" || self.next_offset != last {
-            return page.offset == 0 || page.offset != last;
-        }
-        // A card action can move the cursor back to the last page. Ignore an in-flight
-        // "more" reply until that page has been refilled, without cancelling cover loads.
-        if page.offset != last {
-            return false;
-        }
-        if last > 0 {
-            let visible: HashSet<_> = self.items.iter().map(|item| &item.key).collect();
-            page.items.retain(|item| !visible.contains(&item.key));
-        }
-        true
-    }
-
-    fn update_rows(&self, ui: &AppWindow) {
-        let mut groups: Vec<CardGroup> = Vec::new();
-        for (index, item) in self.items.iter().enumerate() {
-            if let Some(group) = groups.last_mut()
-                && group.title.as_str() == item.section
-                && group.compact == item.compact
-            {
-                group.count += 1;
-            } else {
-                groups.push(CardGroup {
-                    title: item.section.clone().into(),
-                    start: index as i32,
-                    count: 1,
-                    compact: item.compact,
-                });
-            }
-        }
-        ui.set_card_groups(ModelRc::new(VecModel::from(groups)));
-        let list: Vec<_> = self
-            .items
-            .iter()
-            .map(|item| {
-                let mut result = row(item, &self.plugins);
-                let plugin = self
-                    .plugins
-                    .iter()
-                    .find(|(m, enabled)| *enabled && m.id == item.key.source)
-                    .map(|(m, _)| m);
-                let anonymous =
-                    plugin.is_some_and(|m| m.capabilities.iter().any(|c| c == "anonymous"));
-                let can_download = plugin.is_some_and(|m| {
-                    !m.media.is_empty() && m.capabilities.iter().any(|c| c == "download")
-                });
-                result.show_download = item.kind == "track" && can_download;
-                result.account_actions = (item.kind == "track"
-                    && (item.key.source == "local" || item.use_local_favorites))
-                    || (matches!(item.kind.as_str(), "track" | "album")
-                        && plugin.is_some_and(Manifest::supports_likes));
-                let favorite = favorites::FavoriteKey::of(item);
-                result.liked = item.kind == "track" && self.is_liked(&favorite);
-                result.like_pending =
-                    item.kind == "track" && self.pending_likes.contains(&favorite);
-                result.remove_pending = self.is_remove_pending(item);
-                if ui.get_local_playlist() {
-                    result.subtitle = [
-                        Some(self.source_name(&item.key.source)),
-                        unavailable_reason(item, &self.plugins),
-                        Some(result.subtitle.as_str()),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" · ")
-                    .into();
-                } else if self.online.is_some()
-                    && let Some(m) = plugin
-                {
-                    let mut details = vec![m.name.as_str()];
-                    if !result.subtitle.is_empty() {
-                        details.push(result.subtitle.as_str());
-                    }
-                    if result.show_download && item.downloadable != Some(false) {
-                        details.push(if anonymous && item.downloadable == Some(true) {
-                            "免登录可下载"
-                        } else if !anonymous {
-                            "按账号确认"
-                        } else {
-                            "下载权限待确认"
-                        });
-                    }
-                    result.subtitle = details.join(" · ").into();
-                }
-                if let Some(index) = self.downloads.index(&item.key) {
-                    use download::Phase::*;
-                    let phase = &self.downloads.0[index].phase;
-                    result.download_blocked |= !matches!(phase, Failed(_));
-                    result.download_state = match phase {
-                        Queued => TrackDownloadState::Queued,
-                        Active { .. } => TrackDownloadState::Downloading,
-                        Complete => TrackDownloadState::Saved,
-                        Failed(_) => TrackDownloadState::Retry,
-                    };
-                    result.download_hint = match phase {
-                        Queued => "已加入下载队列，等待下载".into(),
-                        Active { .. } => "正在下载，可在下载队列查看进度".into(),
-                        Complete => "下载完成，已保存到本地音乐库".into(),
-                        Failed(reason) => format!("下载失败，点击重试 · {reason}").into(),
-                    };
-                }
-                result
-            })
-            .collect();
-        ui.set_page_has_video(list.iter().any(|r| r.show_video));
-        if ui.get_local_playlist() {
-            ui.set_can_download(list.iter().any(|r| r.show_download));
-        }
-        let model = ui.get_rows();
-        if model.row_count() == list.len()
-            && model
-                .iter()
-                .zip(&list)
-                .all(|(a, b)| a.resource == b.resource && a.kind == b.kind)
-        {
-            for (i, next) in list.into_iter().enumerate() {
-                if model.row_data(i).as_ref() != Some(&next) {
-                    model.set_row_data(i, next);
-                }
-            }
-        } else {
-            ui.set_rows(ModelRc::new(VecModel::from(list)));
-        }
-    }
-
     fn remove_visible_track(&mut self, ui: &AppWindow, key: &ResourceKey) {
         if ui.get_local_playlist() {
             self.local_playlist.tracks.retain(|t| t.key != *key);
@@ -486,101 +332,10 @@ impl UiState {
             ui.set_status(format!("{} 项", self.items.len()).into());
         }
     }
-
-    fn finish_playlist_edit(&mut self, ui: &AppWindow, reply: Reply) {
-        let key = ResourceKey {
-            source: reply.args["source"]
-                .as_str()
-                .unwrap_or(&reply.source)
-                .to_owned(),
-            id: reply.args["track"].as_str().unwrap_or_default().to_owned(),
-        };
-        let title = self
-            .items
-            .iter()
-            .find(|item| item.key == key)
-            .map(|item| format!("《{}》", item.title))
-            .unwrap_or_else(|| "这首歌".into());
-        let message = match reply.value {
-            Err(e) => format!("{title}操作失败 · {e}"),
-            Ok(changed) => {
-                let name = self
-                    .playlists
-                    .iter()
-                    .find(|p| p.key.id == reply.args["id"].as_str().unwrap_or_default())
-                    .map(|p| format!("歌单「{}」", p.title))
-                    .unwrap_or_else(|| "歌单".into());
-                if changed == false {
-                    format!("{title}已在{name}中")
-                } else {
-                    format!("{title}已加入{name}")
-                }
-            }
-        };
-        ui.invoke_notify_row(message.into());
-    }
-
-    fn begin_online(&mut self, ui: &AppWindow, jobs: &mpsc::Sender<Job>, genr: &AtomicU64) -> bool {
-        let kind = self.last.args["kind"].as_str().unwrap_or("track");
-        let Some(search) = search::Search::new(&self.plugins, &self.source, kind) else {
-            return false;
-        };
-        let mut choices = vec![slint::SharedString::from("全部音乐源")];
-        choices.extend(search.sources.iter().map(|s| s.name.as_str().into()));
-        ui.set_online_sources(ModelRc::new(VecModel::from(choices)));
-        ui.set_online_index(0);
-        ui.set_search_page(true);
-        ui.set_can_filter(kind == "track" && !ui.get_video_feed());
-        ui.set_can_download(search.sources.iter().any(|s| s.downloads));
-        ui.set_page_account_actions(search.sources.iter().any(|s| s.likes));
-        ui.set_heading(if self.source == "local" {
-            "在线搜索".into()
-        } else {
-            format!("搜索结果 · {}", search.sources[0].name).into()
-        });
-        self.online = Some(search);
-        self.request_pages(jobs, genr, false);
-        self.show_search(ui);
-        true
-    }
-
-    fn request_pages(&mut self, jobs: &mpsc::Sender<Job>, genr: &AtomicU64, guest_only: bool) {
-        if let Some(search) = self.online.as_mut() {
-            for (source, offset) in search.requests(guest_only) {
-                let mut args = self.last.args.clone();
-                args["offset"] = json!(offset);
-                send(jobs, genr, &source, "search", args);
-            }
-        }
-    }
-
-    fn show_search(&mut self, ui: &AppWindow) {
-        let Some(search) = &self.online else {
-            return;
-        };
-        let guest_only = ui.get_can_filter() && ui.get_guest_only();
-        self.items = search.visible(guest_only).cloned().collect();
-        let pending = search.pending(guest_only);
-        let errors = search.errors(guest_only);
-        let mut status = format!("{} 项结果", self.items.len());
-        if pending > 0 {
-            status.push_str(&format!(" · {pending} 个源搜索中"));
-        }
-        if !errors.is_empty() {
-            status.push_str(&format!(" · {}", errors.join("；")));
-        }
-        ui.set_status(status.into());
-        ui.set_has_error(!errors.is_empty() && self.items.is_empty() && pending == 0);
-        ui.set_busy(self.items.is_empty() && pending > 0);
-        ui.set_more(search.more(guest_only));
-        ui.set_next_label(search.next_label(guest_only).into());
-        ui.set_cards(!self.items.is_empty() && self.items.iter().all(|i| i.kind != "track"));
-        self.update_rows(ui);
-    }
 }
 
 fn image_path(path: &str) -> slint::Image {
-    if Path::new(path).is_file() {
+    if !path.is_empty() && Path::new(path).is_file() {
         slint::Image::load_from_path(Path::new(path)).unwrap_or_default()
     } else {
         slint::Image::default()
@@ -723,69 +478,6 @@ fn show_nav(ui: &AppWindow, state: &UiState) {
             .collect::<Vec<_>>(),
     )));
 }
-fn show_page_navigation(ui: &AppWindow, state: &mut UiState, links: Vec<Navigation>) {
-    if state.last.op == "home" {
-        let title = state
-            .nav
-            .iter()
-            .find(|n| n.op == "home")
-            .map(|n| n.title.clone())
-            .unwrap_or_else(|| "首页".into());
-        state.page_tabs = vec![Navigation {
-            title,
-            op: "home".into(),
-            args: json!({}),
-        }];
-        state.page_tabs.extend(links.iter().cloned());
-    }
-    let mut args = state.last.args.clone();
-    if let Some(args) = args.as_object_mut() {
-        args.remove("offset");
-    }
-    let active = state.page_tabs.iter().position(|tab|tab.op == state.last.op && tab.args == args)
-        .or_else(||state.page_tabs.iter().position(|tab| {
-            // Keep the same view selected when a plugin's :0 page advances.
-            if tab.op != "browse" || state.last.op != "browse" {return false;}
-            let base = tab.args["page"].as_str().and_then(|p|p.strip_suffix(":0"));
-            let page = state.last.args["page"].as_str().and_then(|p|p.rsplit_once(':'));
-            matches!((base,page),(Some(base),Some((current,offset))) if base==current && !offset.is_empty() && offset.bytes().all(|b|b.is_ascii_digit()))
-        }));
-    ui.set_page_tab_index(active.map_or(-1, |i| i as i32));
-    ui.set_page_tabs(
-        if active.is_some() && (!ui.get_video_feed() || state.page_tabs.len() > 1) {
-            ModelRc::new(VecModel::from(
-                state
-                    .page_tabs
-                    .iter()
-                    .map(|n| Nav {
-                        title: n.title.clone().into(),
-                    })
-                    .collect::<Vec<_>>(),
-            ))
-        } else {
-            ModelRc::default()
-        },
-    );
-    state.page_links = links
-        .into_iter()
-        .filter(|n| {
-            active.is_none()
-                || !state
-                    .page_tabs
-                    .iter()
-                    .any(|t| t.op == n.op && t.args == n.args)
-        })
-        .collect();
-    ui.set_page_links(ModelRc::new(VecModel::from(
-        state
-            .page_links
-            .iter()
-            .map(|n| Nav {
-                title: n.title.clone().into(),
-            })
-            .collect::<Vec<_>>(),
-    )));
-}
 #[derive(Clone, Copy, PartialEq)]
 enum PlayKind {
     Audio,
@@ -813,11 +505,14 @@ fn play(
     state: &mut UiState,
     tx: &mpsc::Sender<Job>,
     player: &mpsc::Sender<Command>,
-    item: Item,
+    mut item: Item,
     kind: PlayKind,
 ) {
     if !playable(&item, &state.plugins) {
         return;
+    }
+    if let Some(path) = state.queue_covers.resolve(&item) {
+        item.cover = path;
     }
     state.play_generation += 1;
     if kind == PlayKind::Queue {
@@ -885,7 +580,7 @@ fn play(
     ui.set_now_artist(item.subtitle.clone().into());
     ui.set_now_cover(row(&item, &state.plugins).cover);
     state.lyrics.clear(ui);
-    ui.set_busy(true);
+    ui.set_resolving(true);
     if tx
         .send(Job {
             source: item.key.source,
@@ -895,7 +590,7 @@ fn play(
         .is_err()
     {
         let message = "音乐源服务不可用，请重新打开播放器";
-        ui.set_busy(false);
+        ui.set_resolving(false);
         ui.set_status(message.into());
         finish_preview_load(ui, message);
         return;
@@ -951,8 +646,7 @@ pub fn run_at(root: PathBuf) -> Result<()> {
     if initial.muted {
         ui.invoke_set_player_volume(0.);
     }
-    let resume_point = resume::ResumePoint::read(&library);
-    let restored: Queue = serde_json::from_value(library.get("queue")).unwrap_or_default();
+    let (checkpoint, restored, resume_point) = resume::Checkpoint::restore(&library)?;
     ui.set_dark(library.get("dark").as_bool().unwrap_or(true));
     ui.set_playback_mode(restored.playback_mode().into());
     let plugin_dir = root.join("plugins");
@@ -966,8 +660,10 @@ pub fn run_at(root: PathBuf) -> Result<()> {
     let (tx, rx) = mpsc::channel::<Job>();
     let (out_tx, out_rx) = mpsc::channel::<Reply>();
     let generation = Arc::new(AtomicU64::new(1));
-    let cancel = Arc::new(AtomicBool::new(false));
-    let (cover_tx, cover_rx) = covers::worker(root.join("cover-cache"), generation.clone());
+    let scan = Rc::new(library_scan::Scan::default());
+    let cover_root = root.join("cover-cache");
+    state.borrow_mut().queue_covers = Rc::new(covers::QueueCovers::new(cover_root.clone()));
+    let (cover_tx, cover_rx) = covers::worker(cover_root, generation.clone());
     let library = Arc::new(Mutex::new(library));
     let (progress_tx, progress_rx) = mpsc::channel();
     let download_tx = download::worker(
@@ -988,13 +684,13 @@ pub fn run_at(root: PathBuf) -> Result<()> {
     );
     workers::Workers {
         root: root.clone(),
-        library: library.clone(),
+        library,
         generation: generation.clone(),
         out: out_tx,
         download_tx,
         cloud_reply,
     }
-    .start(rx, cancel.clone());
+    .start(rx, scan.cancel.clone());
     let player = Rc::new(Player::start(
         std::env::var_os("MUSIC_API_MPV").as_deref().map(Path::new),
     ));
@@ -1035,30 +731,7 @@ pub fn run_at(root: PathBuf) -> Result<()> {
         };
         s.open_source(&ui, &job, &genr, &source, None);
     });
-    let weak = ui.as_weak();
-    let st = state.clone();
-    let job = tx.clone();
-    let genr = generation.clone();
-    ui.on_search(move |query, kind| {
-        if let Some(ui) = weak.upgrade() {
-            ui.set_suggestions(ModelRc::default());
-            let mut s = st.borrow_mut();
-            s.suggest_query.clear();
-            genr.fetch_add(1, Ordering::Relaxed);
-            s.clear_page(&ui);
-            ui.set_search_page(true);
-            s.last = Request::new("search", json!({
-                "query": query.trim(),
-                "kind": (["track", "album", "artist", "playlist"].get(kind as usize).unwrap_or(&"track"))
-            }));
-            ui.set_busy(true);
-            ui.set_show_settings(false);
-            ui.set_show_lyrics(false);
-            if s.source == "local" || !s.begin_online(&ui, &job, &genr) {
-                send(&job, &genr, &s.source, &s.last.op, s.last.args.clone());
-            }
-        }
-    });
+    search::install(&ui, state.clone(), tx.clone(), generation.clone());
     let weak = ui.as_weak();
     let st = state.clone();
     ui.on_playlist_filter_changed(move || {
@@ -1221,31 +894,7 @@ pub fn run_at(root: PathBuf) -> Result<()> {
             }
         }
     });
-    let weak = ui.as_weak();
-    let st = state.clone();
-    let job = tx.clone();
-    let genr = generation.clone();
-    ui.on_confirm_playlist_remove(move |confirmed| {
-        if let Some(ui) = weak.upgrade() {
-            st.borrow_mut()
-                .confirm_playlist_remove(&ui, &job, &genr, confirmed);
-        }
-    });
-    let st = state.clone();
-    let job = tx.clone();
-    let genr = generation.clone();
-    ui.on_row_playlist_add(move |row, playlist| {
-        let s = st.borrow();
-        if let Some(item) = s
-            .items
-            .get(row as usize)
-            .filter(|item| item.kind == "track")
-            && let Some(target) = s.playlists.get(playlist as usize)
-        {
-            local_playlist::add_track(&job, &genr, target, item);
-        }
-    });
-    local_playlist::install_context_actions(&ui, state.clone(), tx.clone(), generation.clone());
+    local_playlist::install(&ui, state.clone(), tx.clone(), generation.clone());
     queue::install(&ui, state.clone(), tx.clone(), ptx.clone());
     let weak = ui.as_weak();
     let st = state.clone();
@@ -1299,7 +948,7 @@ pub fn run_at(root: PathBuf) -> Result<()> {
     let job = tx.clone();
     let genr = generation.clone();
     let pc = ptx.clone();
-    let c = cancel.clone();
+    let scanner = scan.clone();
     ui.on_action(move |a| {
         let Some(ui) = weak.upgrade() else { return };
         let mut s = st.borrow_mut();
@@ -1315,8 +964,9 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                     } else if let Some(t) = s
                         .queue
                         .index
-                        .and_then(|i| s.queue.items.get(i).cloned())
+                        .and_then(|i| s.queue.items.get(i))
                         .filter(|t| playable(t, &s.plugins))
+                        .map(Arc::unwrap_or_clone)
                         .or_else(|| s.advance_available(false))
                     {
                         play(&ui, &mut s, &job, &pc, t, PlayKind::Audio);
@@ -1383,13 +1033,9 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                 ui.set_show_lyrics(false);
                 send(&job, &genr, &s.source, &s.last.op, s.last.args.clone());
             }
-            "retry-page"
-                if ui.get_video_feed() && matches!(s.last.op.as_str(), "home" | "browse") =>
-            {
+            "retry-page" if !ui.get_busy() && s.online.is_none() && browse::is_page(&s.last.op) => {
                 genr.fetch_add(1, Ordering::Relaxed);
-                ui.set_busy(true);
-                ui.set_has_error(false);
-                send(&job, &genr, &s.page_source, &s.last.op, s.last.args.clone());
+                s.reload_page(&ui, &job, &genr);
             }
             "more" if ui.get_busy() || !ui.get_more() => {}
             "more" if s.online.is_some() => {
@@ -1413,22 +1059,16 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                     );
                 }
             }
-            "scan" => {
-                ui.set_busy(true);
-                send(&job, &genr, "local", "scan", json!({}));
-            }
-            "cancel-scan" => {
-                c.store(true, Ordering::Relaxed);
-            }
-            "add-folder" => {
+            "scan" => scanner.start(&ui, &job, &genr, json!({})),
+            "cancel-scan" => scanner.cancel.store(true, Ordering::Relaxed),
+            "add-folder" if !ui.get_scanning() => {
                 #[cfg(target_os = "android")]
                 if let Err(error) = android::pick_files(false) {
                     ui.invoke_notify_row(error.to_string().into());
                 }
                 #[cfg(not(target_os = "android"))]
                 if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                    ui.set_busy(true);
-                    send(&job, &genr, "local", "scan", json!({"path":p}));
+                    scanner.start(&ui, &job, &genr, json!({"path":p}));
                 }
             }
             "import" => {
@@ -1462,6 +1102,7 @@ pub fn run_at(root: PathBuf) -> Result<()> {
             }
             "logout" => {
                 s.account_generation = genr.fetch_add(1, Ordering::Relaxed) + 1;
+                s.clear_suggestions(&ui);
                 if s.source == "netease" {
                     s.stop_heartbeat(&ui);
                     ui.set_heartbeat_playlist_id("".into());
@@ -1482,6 +1123,10 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                 }
                 if ui.get_video_feed() {
                     s.navigate(&ui, &job, &genr, 0);
+                } else if s.online.is_some() {
+                    s.resume_pending_search(&job, &genr);
+                } else if ui.get_busy() {
+                    s.reload_page(&ui, &job, &genr);
                 }
             }
             _ => {}
@@ -1537,7 +1182,8 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                     s.stop_heartbeat(&ui);
                     ui.set_heartbeat_playlist_id("".into());
                 }
-                genr.fetch_add(1, Ordering::Relaxed);
+                // Change the page generation only after the plugin list is known.
+                // Unrelated edits must not cancel an in-flight library read.
                 s.forget_source_likes(&m.id);
                 if s.now_playing.as_ref().is_some_and(|t| t.key.source == m.id)
                     || (!s.previewing
@@ -1554,46 +1200,6 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                     s.clear_now_playing(&ui);
                 }
                 send(&job, &genr, "local", a.as_str(), json!({"id":m.id}));
-            }
-        }
-    });
-    let job = tx.clone();
-    let genr = generation.clone();
-    ui.on_playlist_create(move |name| {
-        if !name.trim().is_empty() {
-            send(
-                &job,
-                &genr,
-                "local",
-                "createPlaylist",
-                json!({"name":name.as_str()}),
-            );
-        }
-    });
-    let job = tx.clone();
-    let genr = generation.clone();
-    let st = state.clone();
-    let weak = ui.as_weak();
-    ui.on_playlist_manage(move |name, op| {
-        if let Some(ui) = weak.upgrade() {
-            let s = st.borrow();
-            if let Some(p) = ui
-                .get_playlist_index()
-                .checked_sub(1)
-                .and_then(|i| s.playlists.get(i as usize))
-            {
-                if op == "renamePlaylist" && name.trim().is_empty() {
-                    return;
-                }
-                send(
-                    &job,
-                    &genr,
-                    "local",
-                    op.as_str(),
-                    json!({"id":p.key.id,"name":name.as_str()}),
-                );
-                send(&job, &genr, "local", "local-playlists", json!({}));
-                send(&job, &genr, "local", "playlists", json!({}));
             }
         }
     });
@@ -1635,37 +1241,6 @@ pub fn run_at(root: PathBuf) -> Result<()> {
         }
         levels.set(settings);
         let _ = pc.send(Command::Volume(v as f64));
-    });
-    let debounce = Rc::new(slint::Timer::default());
-    let weak = ui.as_weak();
-    let st = state.clone();
-    let job = tx.clone();
-    let genr = generation.clone();
-    ui.on_suggest(move |query| {
-        let Some(ui) = weak.upgrade() else { return };
-        let mut s = st.borrow_mut();
-        s.suggest_query = query.to_string();
-        if query.chars().count() < 2 || s.source == "local" || ui.get_anonymous_source() {
-            ui.set_suggestions(ModelRc::default());
-            debounce.stop();
-            return;
-        }
-        let source = s.source.clone();
-        let job = job.clone();
-        let genr = genr.clone();
-        debounce.start(
-            slint::TimerMode::SingleShot,
-            Duration::from_millis(350),
-            move || {
-                send(
-                    &job,
-                    &genr,
-                    &source,
-                    "suggest",
-                    json!({"query":query.as_str()}),
-                );
-            },
-        );
     });
     let weak = ui.as_weak();
     let st = state.clone();
@@ -1723,12 +1298,14 @@ pub fn run_at(root: PathBuf) -> Result<()> {
     #[cfg(feature = "ui-smoke")]
     let mut capture_download = std::env::var_os("MUSIC_API_CAPTURE_DOWNLOAD").is_some();
     let mut saved = Instant::now();
-    let mut last_location = Value::Null;
-    let mut last_resume = Value::Null;
+    let session = Rc::new(RefCell::new(checkpoint));
+    let autosave = session.clone();
+    let autosave_db = resume::autosave_connection(&root)?;
     let mut catalog_file: Option<tempfile::NamedTempFile> = None;
     let settings = preferences.clone();
     let last_written = saved_preferences.clone();
     let live_player = player.clone();
+    let scanner = scan.clone();
     let mut last_normalization = music_player::Normalization::Off;
     #[cfg(target_os = "android")]
     let android_events = android::events();
@@ -1745,8 +1322,7 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                     match operation.as_str() {
                         "resume" => st.borrow_mut().last_poll = None,
                         "music" => {
-                            ui.set_busy(true);
-                            send(&job, &genr, "local", "scan", json!({"path":value}));
+                            scanner.start(&ui, &job, &genr, json!({"path":value}));
                         }
                         "plugin" => send(&job, &genr, "local", "install", json!({"path":value})),
                         "play" if !ui.get_playing() => ui.invoke_action("pause".into()),
@@ -1824,6 +1400,10 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                 }
             }
             while let Ok(reply) = out_rx.try_recv() {
+                if reply.op == "scan" {
+                    scanner.finish(&ui, &s, &job, &genr, reply);
+                    continue;
+                }
                 if reply.op == "trackMenu" {
                     s.video_menu.finish(&ui, reply);
                     continue;
@@ -1907,6 +1487,11 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                     }
                     continue;
                 }
+                // User edits outlive the page they were initiated from.
+                if matches!(reply.op.as_str(), "addToPlaylist" | "local-playlists" | "createPlaylist" | "renamePlaylist" | "deletePlaylist") {
+                    s.finish_playlist_edit(&ui, &job, &genr, reply);
+                    continue;
+                }
                 let login_reply = matches!(reply.op.as_str(), "loginStart" | "loginPoll");
                 if login_reply {
                     if s.login_started.is_none()
@@ -1921,53 +1506,13 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                     if !s.accepts_account(&reply.source, reply.generation) {
                         continue;
                     }
-                } else if (["resolve", "lyrics"].contains(&reply.op.as_str())
-                    && reply.generation != s.play_generation)
-                    || (!["resolve", "lyrics"].contains(&reply.op.as_str())
-                        && reply.generation != genr.load(Ordering::Relaxed))
-                        && ![
-                            "plugins",
-                            "signOut",
-                            "install",
-                            "toggle",
-                            "remove",
-                            "scan",
-                            "createPlaylist",
-                            "local-playlists",
-                            "openPlaylistFolder",
-                            "openTrackFolder",
-                        ]
-                        .contains(&reply.op.as_str())
-                {
-                    continue;
-                }
-                if reply.op == "addToPlaylist" {
-                    s.finish_playlist_edit(&ui, reply);
+                } else if !s.accepts_reply(&reply, genr.load(Ordering::Relaxed)) {
                     continue;
                 }
                 if matches!(reply.op.as_str(), "openPlaylistFolder" | "openTrackFolder") {
                     if let Err(e) = reply.value {
                         ui.invoke_notify_row(format!("打开文件夹失败 · {e}").into());
                     }
-                    continue;
-                }
-                if reply.op == "createPlaylist" && reply.args.get("track").is_some() {
-                    let message = match reply.value {
-                        Ok(_) => {
-                            send(&job, &genr, "local", "local-playlists", json!({}));
-                            if s.page_source == "local" && (s.last.op == "playlists"
-                                || (s.last.op == "search" && s.last.args["kind"] == "playlist")) {
-                                let mut args = s.last.args.clone();
-                                args["offset"] = json!(0);
-                                send(&job, &genr, "local", &s.last.op, args);
-                            }
-                            let title = reply.args["title"].as_str().unwrap_or_default();
-                            let name = reply.args["name"].as_str().unwrap_or_default();
-                            format!("《{title}》已加入新歌单「{name}」")
-                        }
-                        Err(e) => format!("创建歌单并加入歌曲失败 · {e}"),
-                    };
-                    ui.invoke_notify_row(message.into());
                     continue;
                 }
                 if reply.op == "saveAlbum" {
@@ -2017,26 +1562,18 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                     }
                     continue;
                 }
-                if reply.op == "persist" {
+                if browse::is_page(&reply.op) {
+                    s.finish_page(&ui, &job, &genr, &pc, &cover_tx, reply);
                     continue;
                 }
-                let background = matches!(
-                    reply.op.as_str(),
-                    "scan" | "local-playlists" | "account" | "settings" | "suggest"
-                ) && !ui.get_show_settings()
-                    && !ui.get_show_login();
-                if background
-                    && reply.value.is_err()
+                if reply.value.is_err()
                     && matches!(reply.op.as_str(), "account" | "settings" | "suggest")
+                    && !ui.get_show_settings() && !ui.get_show_login()
                 {
                     continue;
                 }
-                if !background
-                    && s.online
-                        .as_ref()
-                        .is_none_or(|search| search.pending(false) == 0 || !s.items.is_empty())
-                {
-                    ui.set_busy(false);
+                if reply.op == "resolve" {
+                    ui.set_resolving(false);
                 }
                 match reply.value {
                     Err(e) if reply.op == "resolve" => {
@@ -2056,7 +1593,7 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                     }
                     Ok(v) => match reply.op.as_str() {
                         "resolve" => {
-                            ui.set_has_error(false);
+                            if ui.get_page_error().is_empty() { ui.set_has_error(false); }
                             if let Some(url) = v["url"].as_str().filter(|url| !url.is_empty()) {
                                 let _ = pc.send(Command::Normalize(s.normalization()));
                                 let open = Command::Open {
@@ -2238,8 +1775,9 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                                 genr.fetch_add(1, Ordering::Relaxed);
                                 s.clear_page(&ui);
                                 s.last.args["offset"] = json!(0);
+                                ui.set_search_page(true);
                                 if s.source == "local" || !s.begin_online(&ui, &job, &genr) {
-                                    send(&job, &genr, &s.source, "search", s.last.args.clone());
+                                    s.reload_page(&ui, &job, &genr);
                                 }
                             }
                             if s.source != old_source || !s.sources.contains(&s.page_source)
@@ -2252,164 +1790,7 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                             send(&job, &genr, "local", "plugins", json!({}));
                             ui.set_status("插件已更新".into());
                         }
-                        "scan" => {
-                            if ui.get_show_settings() {
-                                ui.set_status(if v.as_array().is_some_and(|v| v.is_empty()) {
-                                    "扫描完成".into()
-                                } else {
-                                    v.to_string().into()
-                                });
-                            }
-                            if s.online.is_none()
-                                && s.page_source == "local"
-                                && matches!(s.last.op.as_str(), "library" | "search" | "liked")
-                            {
-                                send(&job, &genr, "local", &s.last.op, s.last.args.clone());
-                            }
-                        }
-                        "local-playlists" => {
-                            if let Ok(p) = serde_json::from_value::<Page>(v) {
-                                let selected = ui.get_playlist_index().checked_sub(1)
-                                    .and_then(|i| s.playlists.get(i as usize))
-                                    .map(|playlist| playlist.key.clone());
-                                s.playlists = p.items;
-                                ui.set_playlist_names(ModelRc::new(VecModel::from(
-                                    std::iter::once("加入播放队列".into())
-                                        .chain(s.playlists.iter().map(|p| p.title.clone().into()))
-                                        .collect::<Vec<_>>(),
-                                )));
-                                ui.set_playlist_index(selected.as_ref().and_then(|key| s.playlists.iter()
-                                    .position(|p| &p.key == key)).map_or(0, |i| i as i32 + 1));
-                            }
-                        }
-                        "createPlaylist" => {
-                            send(&job, &genr, "local", "local-playlists", json!({}));
-                            send(&job, &genr, "local", "playlists", json!({}));
-                        }
-                        _ => {
-                            let mut links: Vec<Navigation> =
-                                serde_json::from_value(v["links"].clone()).unwrap_or_default();
-                            links.retain(|n| n.op == "browse");
-                            let tabs: Vec<Navigation> =
-                                serde_json::from_value(v["tabs"].clone()).unwrap_or_default();
-                            let heartbeat_id = v["heartbeatPlaylistId"].clone();
-                            let playlist_meta = playlist_remove::PlaylistPageMeta::from_value(&v);
-                            if let Ok(mut page) = serde_json::from_value::<Page>(v) {
-                                if !s.accept_page(&reply.source, &reply.op, &mut page) {
-                                    continue;
-                                }
-                                s.last = Request::new(&reply.op, reply.args.clone());
-                                ui.set_heartbeat_playlist_id(
-                                    if has_capability(&s.plugins, &reply.source, "heartbeat") {
-                                        heartbeat::playlist_id(
-                                            &reply.source,
-                                            &s.last,
-                                            &heartbeat_id,
-                                        )
-                                        .unwrap_or_default()
-                                        .into()
-                                    } else {
-                                        "".into()
-                                    },
-                                );
-                                let local_miss = reply.source == "local"
-                                    && reply.op == "search"
-                                    && page.offset == 0
-                                    && page.items.is_empty()
-                                    && reply.args["query"]
-                                        .as_str()
-                                        .is_some_and(|q| !q.trim().is_empty());
-                                if local_miss && s.begin_online(&ui, &job, &genr) {
-                                    continue;
-                                }
-                                ui.set_search_page(reply.op == "search");
-                                ui.set_can_download(has_capability(
-                                    &s.plugins,
-                                    &reply.source,
-                                    "download",
-                                ));
-                                ui.set_page_account_actions(
-                                    s.plugins
-                                        .iter()
-                                        .find(|(m, _)| m.id == reply.source)
-                                        .is_none_or(|(m, _)| m.supports_likes()),
-                                );
-                                if ui.get_video_feed() && reply.op == "browse" {
-                                    s.page_tabs = tabs.into_iter().filter(|n| n.op == "browse").collect();
-                                }
-                                show_page_navigation(&ui, &mut s, links);
-                                ui.set_album_detail(reply.op == "album" && reply.source != "local");
-                                ui.set_home_page(reply.op == "home");
-                                ui.set_local_playlist_kind(
-                                    match (reply.source.as_str(), reply.op.as_str()) {
-                                        ("local", "playlist") => LocalPlaylistKind::Custom,
-                                        ("local", "liked") => LocalPlaylistKind::Favorites,
-                                        _ => LocalPlaylistKind::None,
-                                    },
-                                );
-                                ui.set_remote_playlist(
-                                    reply.op == "playlist" && reply.source != "local",
-                                );
-                                s.apply_playlist_remove_page(
-                                    &ui,
-                                    &reply.source,
-                                    &reply.op,
-                                    &playlist_meta,
-                                );
-                                ui.set_cards(
-                                    !page.items.is_empty()
-                                        && page.items.iter().all(|i| i.kind != "track"),
-                                );
-                                prepare_items(
-                                    &mut page.items,
-                                    &s.plugins,
-                                    &reply.source,
-                                    &cover_tx,
-                                    reply.generation,
-                                );
-                                ui.set_heading(page.title.into());
-                                if reply.op == "liked" {
-                                    s.likes.extend(
-                                        page.items
-                                            .iter()
-                                            .filter(|t| t.kind == "track")
-                                            .map(|t| (favorites::FavoriteKey::of(t), true)),
-                                    );
-                                    ui.set_current_favorite(s.current_favorite());
-                                } else {
-                                    s.request_likes(&job, &genr, &page.items);
-                                }
-                                s.next_offset = page
-                                    .offset
-                                    .saturating_add(if reply.source == "local" { 100 } else { 50 });
-                                ui.set_has_error(false);
-                                ui.set_more(page.more);
-                                if ui.get_local_playlist() {
-                                    s.local_playlist.tracks = page.items;
-                                    s.refresh_local_playlist(&ui);
-                                    continue;
-                                }
-                                if page.offset > 0 {
-                                    s.items.extend(page.items);
-                                } else {
-                                    s.items = page.items;
-                                }
-                                s.update_rows(&ui);
-                                if let Some(id) = s.resume_heartbeat.take()
-                                    && id == ui.get_heartbeat_playlist_id().as_str()
-                                {
-                                    s.start_heartbeat(&ui, &job, &pc, None);
-                                }
-                                let status = if local_miss {
-                                    "本地未找到匹配内容，可在设置中安装并启用在线音乐源".to_owned()
-                                } else {
-                                    format!("{} 项", s.items.len())
-                                };
-                                ui.set_status(status.into());
-                            } else {
-                                ui.set_status("操作完成".into());
-                            }
-                        }
+                        _ => {}
                     },
                 }
             }
@@ -2461,58 +1842,7 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                     }
                 });
             }
-            let mut queue_covers_changed = false;
-            while let Ok((key, path, g)) = cover_rx.try_recv() {
-                let key = match key {
-                    covers::CoverKey::Item(key) => key,
-                    covers::CoverKey::Account(key) => {
-                        if s.account_avatar.as_ref() == Some(&key) && key.source == s.source {
-                            ui.set_account_avatar(image_path(&path));
-                        }
-                        continue;
-                    }
-                };
-                for item in &mut s.queue.items {
-                    if item.key == key {
-                        item.cover = path.clone();
-                        queue_covers_changed = true;
-                    }
-                }
-                if s.queue
-                    .index
-                    .and_then(|i| s.queue.items.get(i))
-                    .is_some_and(|t| t.key == key)
-                {
-                    ui.set_now_cover(image_path(&path));
-                }
-                if g == genr.load(Ordering::Relaxed) {
-                    if let Some(search) = &mut s.online {
-                        for item in &mut search.items {
-                            if item.key == key {
-                                item.cover = path.clone();
-                            }
-                        }
-                    }
-                    for item in &mut s.local_playlist.tracks {
-                        if item.key == key {
-                            item.cover = path.clone();
-                        }
-                    }
-                    for (i, item) in s.items.iter_mut().enumerate() {
-                        if item.key == key {
-                            item.cover = path.clone();
-                            let model = ui.get_rows();
-                            if let Some(mut row) = model.row_data(i) {
-                                row.cover = image_path(&path);
-                                model.set_row_data(i, row);
-                            }
-                        }
-                    }
-                }
-            }
-            if queue_covers_changed {
-                refresh_queue(&ui, &s);
-            }
+            s.apply_covers(&ui, cover_rx.try_iter(), genr.load(Ordering::Relaxed));
             while let Ok(e) = live_player.events.try_recv() {
                 match e {
                     PlayerEvent::Ready => {}
@@ -2568,37 +1898,17 @@ pub fn run_at(root: PathBuf) -> Result<()> {
                     json!({"key":s.login_key,"attempt":s.login_attempt}),
                 );
             }
-            if settings.get() != last_written.get()
-                && let Ok(db) = library.try_lock()
-            {
-                let _ = settings.get().save_changes(&db, &last_written);
+            if settings.get() != last_written.get() {
+                let _ = settings.get().save_changes(&autosave_db, &last_written);
             }
             if saved.elapsed() > Duration::from_secs(3) {
                 saved = Instant::now();
-                let location = json!(navigation::Location::capture(&ui, &s));
-                if let Ok(db) = library.try_lock() {
-                    if location != last_location
-                        && db.set(navigation::KEY, location.clone()).is_ok()
-                    {
-                        last_location = location;
-                    }
-                    let point = json!(s.resume);
-                    if point != last_resume && db.set(resume::KEY, point.clone()).is_ok() {
-                        last_resume = point;
-                    }
-                }
-                send(
-                    &job,
-                    &genr,
-                    "local",
-                    "persist",
-                    json!({"queue":s.saved_queue(),"dark":ui.get_dark()}),
-                );
+                let _ = autosave.borrow_mut().save_changes(&autosave_db, &ui, &s);
             }
         },
     );
     send(&tx, &generation, "local", "local-playlists", json!({}));
-    send(&tx, &generation, "local", "scan", json!({}));
+    scan.start(&ui, &tx, &generation, json!({"startup":true}));
     #[cfg(feature = "ui-smoke")]
     let capture_timer = slint::Timer::default();
     #[cfg(feature = "ui-smoke")]
@@ -2773,7 +2083,7 @@ pub fn run_at(root: PathBuf) -> Result<()> {
     }
     ui.run()?;
     cloud_stop.store(true, Ordering::Release);
-    cancel.store(true, Ordering::Relaxed);
+    scan.cancel.store(true, Ordering::Relaxed);
     let mut s = state.borrow_mut();
     let shutdown_db = Library::open(&root)?;
     let clock = if !s.previewing && s.loaded.is_some() {
@@ -2799,15 +2109,10 @@ pub fn run_at(root: PathBuf) -> Result<()> {
     if let Some(clock) = clock {
         s.record_clock(clock);
     }
-    shutdown_db.set(resume::KEY, json!(s.resume))?;
+    session.borrow_mut().save_changes(&shutdown_db, &ui, &s)?;
     preferences
         .get()
         .save_changes(&shutdown_db, &saved_preferences)?;
-    shutdown_db.set(
-        navigation::KEY,
-        json!(navigation::Location::capture(&ui, &s)),
-    )?;
-    shutdown_db.set("queue", json!(s.saved_queue()))?;
     shutdown_db.set("download-queue", s.downloads.snapshot())?;
     send(
         &tx,
@@ -2815,14 +2120,6 @@ pub fn run_at(root: PathBuf) -> Result<()> {
         "local",
         "persist-downloads",
         s.downloads.snapshot(),
-    );
-    shutdown_db.set("dark", json!(ui.get_dark()))?;
-    send(
-        &tx,
-        &generation,
-        "local",
-        "persist",
-        json!({"queue":s.saved_queue(),"dark":ui.get_dark()}),
     );
     let _ = ptx.send(Command::Quit);
     Ok(())

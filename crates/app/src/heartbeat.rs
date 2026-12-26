@@ -9,6 +9,12 @@ pub(super) struct Heartbeat {
     failed_tracks: u8,
 }
 
+// Stored pages contain favorites only. Every recommendation is inserted
+// in memory after restoration and is already available without a page read.
+fn recommended(queue: &Queue, index: usize) -> bool {
+    !queue.items.is_backed(index) && queue.items.item(index).heartbeat_recommendation
+}
+
 impl Heartbeat {
     // Only fill gaps after favorites, never between the current song and an explicit play-next.
     fn slots(&self, queue: &Queue) -> Vec<usize> {
@@ -22,10 +28,10 @@ impl Heartbeat {
             .peekable();
         let mut slots = Vec::new();
         while let Some((position, index)) = order.next() {
-            if !queue.items[index].heartbeat_recommendation
+            if !recommended(queue, index)
                 && order
                     .peek()
-                    .is_none_or(|&(_, next)| !queue.items[next].heartbeat_recommendation)
+                    .is_none_or(|&(_, next)| !recommended(queue, next))
             {
                 slots.push(position + 1);
                 if slots.len() == 5 {
@@ -38,16 +44,23 @@ impl Heartbeat {
 }
 
 fn keep_favorites(queue: &mut Queue) {
+    if !queue
+        .items
+        .loaded()
+        .any(|(_, t)| t.heartbeat_recommendation)
+    {
+        return;
+    }
     if let Some(index) = queue.index
-        && queue.items[index].heartbeat_recommendation
+        && recommended(queue, index)
     {
         let previous = queue
             .playback_order()
             .take(queue.position().unwrap_or(0))
-            .rfind(|&i| !queue.items[i].heartbeat_recommendation);
+            .rfind(|&i| !recommended(queue, i));
         queue.index = previous;
     }
-    queue.retain(|t| !t.heartbeat_recommendation);
+    queue.retain_loaded(|t| !t.heartbeat_recommendation);
 }
 
 pub(super) fn playlist_id<'a>(
@@ -150,12 +163,13 @@ impl UiState {
         }
         // Entering from shuffle keeps the existing round, including the songs already played.
         if selected.is_none()
+            && self.queue.items.len() == favorites.len()
             && self
                 .queue
                 .items
                 .iter()
-                .map(|t| &t.key)
-                .eq(favorites.iter().map(|t| &t.key))
+                .zip(&favorites)
+                .all(|(queued, favorite)| queued.key == favorite.key)
         {
             self.queue.index = index;
             self.queue.prepare_order(rand::random());
@@ -196,9 +210,9 @@ impl UiState {
         if let Some(mix) = self.heartbeat.as_mut() {
             mix.pending = None;
             mix.failed_tracks = 0;
-            let selected = self.queue.items[index].key.clone();
+            let selected = self.queue.items.item(index);
             self.queue
-                .retain(|t| !t.heartbeat_recommendation || t.key == selected);
+                .retain_loaded(|t| !t.heartbeat_recommendation || t.key == selected.key);
         }
     }
 
@@ -237,7 +251,7 @@ impl UiState {
             .queue
             .playback_order()
             .skip(position + 1)
-            .filter(|&i| self.queue.items[i].heartbeat_recommendation)
+            .filter(|&i| recommended(&self.queue, i))
             .take(3)
             .collect();
         if upcoming.len() > 2 {
@@ -251,7 +265,7 @@ impl UiState {
             .take(40 - upcoming.len())
             .rev()
             .chain(upcoming)
-            .map(|i| &self.queue.items[i].key.id)
+            .map(|i| self.queue.items.item(i).key.id.clone())
             .collect();
         self.heartbeat_generation += 1;
         let generation = self.heartbeat_generation;
@@ -285,19 +299,29 @@ impl UiState {
             .and_then(|v| serde_json::from_value::<Page>(v).map_err(|e| e.to_string()));
         let Ok(mut page) = batch else { return };
         let slots = mix.slots(&self.queue);
+        if slots.is_empty() {
+            return;
+        }
         // Older plugins return random favorites as well. The player's shuffle owns their order.
-        let mut queued: HashSet<_> = self.queue.items.iter().map(|t| t.key.id.clone()).collect();
         page.items.retain(|t| {
             t.heartbeat_recommendation
                 && t.kind == "track"
                 && !t.unavailable
                 && !t.key.id.is_empty()
-                && queued.insert(t.key.id.clone())
         });
-        page.items.truncate(slots.len());
-        if page.items.is_empty() {
+        // Hold only the incoming candidate IDs while checking the queue.
+        let mut candidates: HashSet<_> = page.items.iter().map(|t| t.key.id.clone()).collect();
+        if candidates.is_empty() {
             return;
         }
+        for item in self.queue.items.iter() {
+            candidates.remove(&item.key.id);
+            if candidates.is_empty() {
+                return;
+            }
+        }
+        page.items.retain(|t| candidates.remove(&t.key.id));
+        page.items.truncate(slots.len());
         prepare_items(
             &mut page.items,
             &self.plugins,
@@ -343,6 +367,23 @@ impl UiState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_recommendations_keeps_the_unread_previous_favorite() {
+        let items = QueueItems::from_pages([
+            QueuePage::deferred(1, || Some(vec![Item::default()])),
+            QueuePage::from_items(vec![Item {
+                heartbeat_recommendation: true,
+                ..Default::default()
+            }]),
+        ]);
+        let mut queue = Queue::default();
+        queue.replace(items, Some(1), 0);
+        keep_favorites(&mut queue);
+        assert_eq!(queue.index, Some(0));
+        assert_eq!(queue.items.len(), 1);
+        assert!(!queue.items.is_loaded(0));
+    }
 
     #[test]
     fn entry_requires_the_current_users_netease_favorite_playlist() {
@@ -474,7 +515,7 @@ mod tests {
         assert_eq!(state.queue.playback_mode(), PlaybackMode::Shuffle);
         let ids = |q: &Queue| {
             q.playback_order()
-                .map(|i| q.items[i].key.id.clone())
+                .map(|i| q.items.item(i).key.id.clone())
                 .collect::<Vec<_>>()
         };
         let original = ids(&state.queue);
@@ -511,6 +552,15 @@ mod tests {
         assert!(commands.try_recv().is_err());
         state.playback_ended(&ui, &jobs, &player);
         assert_eq!(state.now_playing.as_ref().unwrap().key.id, "9");
+        // Saving while a recommendation plays must persist the favorites'
+        // cursor and permutation, never the transient recommendation rows.
+        let temp = tempfile::tempdir()?;
+        let db = Library::open(temp.path())?;
+        let mut checkpoint = resume::Checkpoint::default();
+        checkpoint.save_changes(&db, &ui, &state)?;
+        let (_, restored, _) = resume::Checkpoint::restore(&db)?;
+        assert_eq!(restored, *state.saved_queue());
+        assert_eq!(ids(&restored), original);
         assert_eq!(ui.get_queue_index(), 1);
         assert_eq!(ui.get_queue_next(), 2);
         let refill = rx.try_iter().find(|j| j.request.op == "heartbeat").unwrap();

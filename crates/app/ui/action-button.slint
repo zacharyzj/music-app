@@ -1,0 +1,38 @@
+import { Theme } from "theme.slint";
+
+export component ActionButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> danger;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+
+    min-width: 60px;
+    preferred-width: label.preferred-width + 30px;
+    horizontal-stretch: 0;
+    height: 34px;
+    border-radius: 10px;
+    background: danger ? (touch.has-hover ? #d45a6e : #c4465b)
+        : primary ? Theme.accent : touch.has-hover ? Theme.elevated.brighter(10%) : Theme.elevated;
+    opacity: enabled ? 1 : 0.4;
+    animate background { duration: 140ms; }
+
+    label := Text {
+        text: root.text;
+        font-size: 13px;
+        font-weight: 600;
+        color: root.danger ? #ffffff : root.primary ? Theme.on-accent : Theme.ink;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}

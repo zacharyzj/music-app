@@ -4,5 +4,5 @@ version.workspace = true
 edition.workspace = true
 [dependencies]
 rand = { version = "0.8", default-features = false, features = ["std_rng"] }
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true

@@ -302,7 +302,8 @@ fn imports_with_installed_plugins_and_only_replaces_after_manual_selection() -> 
                 kind: "track".into(),
                 ..Default::default()
             },
-        ];
+        ]
+        .into();
         s.queue.index = Some(0);
         s.queue.album_origin = Some(original.key.clone());
     }

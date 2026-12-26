@@ -62,11 +62,11 @@ fn right_click_uses_the_scrolled_track_without_starting_playback() -> anyhow::Re
     let weak = ui.as_weak();
     ui.on_row_playlist_create(move |row| {
         events.borrow_mut().push(row);
-        weak.unwrap().set_show_playlist_create(true);
+        weak.unwrap().set_show_playlist_editor(true);
     });
     let names = Rc::new(RefCell::new(Vec::new()));
     let events = names.clone();
-    ui.on_playlist_create_and_add(move |name| {
+    ui.on_submit_playlist_name(move |name| {
         events.borrow_mut().push(name.to_string());
         true
     });
@@ -161,7 +161,7 @@ fn right_click_uses_the_scrolled_track_without_starting_playback() -> anyhow::Re
         key(window, Key::Return);
         assert!(additions.borrow().is_empty());
         assert_eq!(creates.take(), [71]);
-        assert!(ui.get_show_playlist_create());
+        assert!(ui.get_show_playlist_editor());
         window.take_snapshot()?;
         for text in ["M", "i", "x"] {
             window.dispatch_event(WindowEvent::KeyPressed { text: text.into() });
@@ -169,7 +169,7 @@ fn right_click_uses_the_scrolled_track_without_starting_playback() -> anyhow::Re
         }
         key(window, Key::Return);
         assert_eq!(names.take(), ["Mix"]);
-        assert!(!ui.get_show_playlist_create());
+        assert!(!ui.get_show_playlist_editor());
         let mut local = rows.row_data(71).unwrap();
         local.resource = "local:track-id".into();
         rows.set_row_data(71, local);

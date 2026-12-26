@@ -2,7 +2,7 @@ use super::*;
 use serde::{Deserialize, Serialize};
 
 pub(super) const KEY: &str = "browse-location";
-const KINDS: [&str; 4] = ["track", "album", "artist", "playlist"];
+pub(super) const KINDS: [&str; 4] = ["track", "album", "artist", "playlist"];
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Location {
@@ -163,8 +163,6 @@ impl UiState {
         ui.set_show_settings(false);
         ui.set_show_lyrics(false);
         self.page_tabs.clear();
-        self.suggest_query.clear();
-        ui.set_suggestions(ModelRc::default());
 
         self.last = Request::new(
             if self.source == "local" {

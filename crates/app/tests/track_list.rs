@@ -305,6 +305,99 @@ fn scrolled_track_actions_and_tooltips() -> anyhow::Result<()> {
 }
 
 #[test]
+fn deep_track_page_renders_only_visible_songs_and_keeps_load_more_reachable() -> anyhow::Result<()>
+{
+    let advance = test_clock()?;
+    let ui = AppWindow::new()?;
+    let reads = Rc::new(RefCell::new(std::collections::HashSet::new()));
+    let seen = reads.clone();
+    ui.set_rows(slint::ModelRc::new(slint::ModelExt::map(
+        10_000usize,
+        move |i| {
+            seen.borrow_mut().insert(i);
+            Row {
+                resource: format!("local:{i}").into(),
+                title: format!("Song {i}").into(),
+                kind: "track".into(),
+                ..Default::default()
+            }
+        },
+    )));
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let events = actions.clone();
+    ui.on_action(move |op| events.borrow_mut().push(op.to_string()));
+    ui.set_more(true);
+    ui.show()?;
+    let window = ui.window();
+    window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+    window.set_size(PhysicalSize::new(720, 480));
+    window.take_snapshot()?;
+    window.dispatch_event(WindowEvent::PointerScrolled {
+        position: LogicalPosition::new(390., 242.),
+        delta_x: 0.,
+        delta_y: -710_000.,
+    });
+    advance(400);
+    window.take_snapshot()?;
+    assert!(reads.borrow().contains(&9_999));
+    assert!(reads.borrow().len() < 64);
+    click(window, 390., 316.);
+    advance(160);
+    assert_eq!(actions.take(), ["more"]);
+    Ok(())
+}
+
+#[test]
+fn long_queue_reads_visible_rows_and_follows_playback_after_scrolling() -> anyhow::Result<()> {
+    let advance = test_clock()?;
+    let ui = AppWindow::new()?;
+    let reads = Rc::new(RefCell::new(std::collections::HashSet::new()));
+    let seen = reads.clone();
+    let queue = slint::ModelExt::map(10_000usize, move |i| {
+        seen.borrow_mut().insert(i);
+        Row {
+            resource: format!("local:{i}").into(),
+            title: format!("歌曲 {i}").into(),
+            kind: "track".into(),
+            ..Default::default()
+        }
+    });
+    ui.set_queue(slint::ModelRc::new(queue));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let log = events.clone();
+    ui.on_queue_action(move |i, action| log.borrow_mut().push((i, action.to_string())));
+    ui.set_queue_index(0);
+    ui.set_show_queue(true);
+    ui.show()?;
+    let window = ui.window();
+    window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+    window.set_size(PhysicalSize::new(720, 480));
+    let play_at = |y, expected| -> anyhow::Result<()> {
+        advance(400);
+        window.take_snapshot()?;
+        click(window, 634., y);
+        advance(160);
+        assert_eq!(events.take(), [(expected, "play".to_owned())]);
+        Ok(())
+    };
+    play_at(130., 0)?;
+    window.dispatch_event(WindowEvent::PointerScrolled {
+        position: LogicalPosition::new(526., 210.),
+        delta_x: 0.,
+        delta_y: -128.,
+    });
+    play_at(130., 2)?;
+    ui.set_queue_index(9_999);
+    play_at(329., 9_999)?;
+    ui.set_queue_index(5_000);
+    play_at(194., 5_000)?;
+    let reads = reads.borrow();
+    assert!(reads.contains(&9_999) && reads.contains(&5_000));
+    assert!(reads.len() < 64, "read {} distinct queue rows", reads.len());
+    Ok(())
+}
+
+#[test]
 fn playlist_remove_button_and_confirmation_dialog() -> anyhow::Result<()> {
     let advance = test_clock()?;
     let ui = AppWindow::new()?;

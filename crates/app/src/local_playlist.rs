@@ -1,6 +1,9 @@
 use super::*;
 use anyhow::Context;
 
+mod editor;
+pub(super) use editor::install;
+
 #[derive(PartialEq)]
 enum SourceFilter {
     All,
@@ -34,57 +37,11 @@ pub(super) fn add_track(
 }
 
 fn track_args(track: &Item) -> Value {
-    let mut args = json!({"track":track.key.id,"source":track.key.source});
+    let mut args = json!({"track":track.key.id,"source":track.key.source,"title":track.title});
     if track.key.source != "local" {
         args["item"] = json!(track);
     }
     args
-}
-
-pub(super) fn install_context_actions(
-    ui: &AppWindow,
-    state: Rc<RefCell<UiState>>,
-    jobs: mpsc::Sender<Job>,
-    generation: Arc<AtomicU64>,
-) {
-    let pending_track = Rc::new(RefCell::new(None));
-    let track = pending_track.clone();
-    let weak = ui.as_weak();
-    ui.on_row_playlist_create(move |row| {
-        let item = state
-            .borrow()
-            .items
-            .get(row as usize)
-            .filter(|item| item.kind == "track")
-            .cloned();
-        if let (Some(ui), Some(item)) = (weak.upgrade(), item) {
-            *track.borrow_mut() = Some(item);
-            ui.set_show_playlist_create(true);
-        }
-    });
-    let track = pending_track.clone();
-    ui.on_cancel_playlist_create(move || {
-        track.borrow_mut().take();
-    });
-    let job = jobs.clone();
-    let genr = generation.clone();
-    ui.on_playlist_create_and_add(move |name| {
-        let name = name.trim();
-        if name.is_empty() {
-            return false;
-        }
-        let Some(track) = pending_track.borrow_mut().take() else {
-            return false;
-        };
-        let mut args = track_args(&track);
-        args["name"] = json!(name);
-        args["title"] = json!(track.title);
-        send(&job, &genr, "local", "createPlaylist", args);
-        true
-    });
-    ui.on_open_playlist_folder(move || {
-        send(&jobs, &generation, "local", "openPlaylistFolder", json!({}))
-    });
 }
 
 pub(super) fn open_folder(path: &Path) -> Result<()> {
@@ -363,7 +320,7 @@ mod tests {
         s.filter_local_playlist(&ui);
         s.replace_queue_from_page(None);
         assert_eq!(s.queue.items.len(), 1);
-        assert_eq!(s.queue.items[0].key.source, "one");
+        assert_eq!(s.queue.items.item(0).key.source, "one");
         assert_eq!(s.local_playlist.tracks.len(), 2);
         s.clear_page(&ui);
         assert!(ui.get_playlist_query().is_empty());

@@ -1,0 +1,127 @@
+import { Theme } from "theme.slint";
+import { ActionButton } from "action-button.slint";
+
+export enum EmptyKind {
+    loading, scanning, error, library, playlists, playlist, favorites, filtered, guest, search, online
+}
+
+// The sleeve and record scale together in compact windows.
+component RecordSleeve inherits Rectangle {
+    width: self.height * 1.42;
+    Rectangle {
+        x: parent.width - self.width; width: root.height * 0.96; height: self.width;
+        border-radius: self.height / 2;
+        background: @linear-gradient(135deg, #4e465f, #24212e, #40394e, #211f2a);
+        for i in 5: Rectangle {
+            width: parent.width * (0.91 - i * 0.09); height: self.width;
+            border-radius: self.height / 2;
+            border-width: 1px; border-color: #ffffff25;
+        }
+        Rectangle {
+            width: parent.width * 0.34; height: self.width; border-radius: self.height / 2;
+            background: #ffcd99;
+        }
+    }
+    Rectangle {
+        x: 0px; width: root.height; height: self.width; border-radius: self.width * 0.09;
+        background: @linear-gradient(145deg, #ecd6ff, #b994ed, #8661c1);
+        clip: true;
+        for i in 6: Rectangle {
+            width: parent.width * (0.65 + i * 0.17); height: self.width;
+            x: parent.width * 0.84 - self.width / 2; y: parent.height * 0.94 - self.height / 2;
+            border-radius: self.height / 2;
+            border-width: parent.height * 0.045; border-color: #ffffff40;
+        }
+        Image {
+            source: @image-url("icons/disc.svg"); colorize: #483268;
+            x: parent.width * 0.1; y: self.x;
+            width: parent.width * 0.31; height: self.width;
+        }
+    }
+}
+
+export component EmptyState inherits Rectangle {
+    in property <EmptyKind> kind;
+    in property <bool> mobile;
+    in property <string> detail;
+    in property <string> more-label;
+    callback create();
+    callback reset-filter();
+    callback show-all();
+    callback return-to-list();
+    callback browse();
+    callback action(string);
+
+    private property <bool> compact: self.height < 320px || self.width < 480px;
+    private property <bool> sleeve: kind == EmptyKind.library || kind == EmptyKind.playlists;
+    private property <string> title:
+        kind == EmptyKind.loading ? "正在加载…" :
+        kind == EmptyKind.scanning ? "正在扫描本地音乐…" :
+        kind == EmptyKind.error ? "加载失败" :
+        kind == EmptyKind.filtered ? "没有符合条件的歌曲" :
+        kind == EmptyKind.favorites ? "还没有喜欢的歌曲" :
+        kind == EmptyKind.playlist ? "歌单里还没有歌曲" :
+        kind == EmptyKind.playlists ? "还没有本地歌单" :
+        kind == EmptyKind.guest ? "没有免登录可下载的歌曲" :
+        kind == EmptyKind.search ? "没有找到匹配结果" :
+        kind == EmptyKind.online ? "暂无内容" : "添加音乐，开始聆听";
+    private property <string> description:
+        kind == EmptyKind.error ? detail :
+        kind == EmptyKind.favorites ? "在本地歌曲旁点爱心，就能在这里找到它。" :
+        kind == EmptyKind.playlist ? (mobile ? "在设置中选中这个歌单，再点歌曲旁的 ＋。" : "右键点击歌曲，选择「加入本地歌单」。") :
+        kind == EmptyKind.playlists ? "创建一个歌单，或从其他音乐源导入。" :
+        kind == EmptyKind.search ? "试试其他曲名或歌手名。" :
+        kind == EmptyKind.online ? "试试搜索音乐，或切换到其他页面。" :
+        kind == EmptyKind.library ? (mobile ? "选择手机上的音乐文件，加入本地曲库。" : "选择音乐目录，自动读取歌曲、封面和歌词。") : "";
+
+    min-width: 0px; min-height: 0px; vertical-stretch: 1;
+    border-radius: 18px;
+    background: Theme.panel;
+    clip: true;
+    VerticalLayout {
+        x: 0px; y: 0px;
+        width: parent.width; height: parent.height;
+        padding-left: 12px; padding-right: 12px;
+        alignment: center; spacing: root.compact ? 9px : 16px;
+        if root.height >= 206px: HorizontalLayout {
+            alignment: center;
+            height: root.sleeve ? (root.compact ? 58px : 98px) : (root.compact ? 38px : 56px);
+            if root.sleeve: RecordSleeve {}
+            if !root.sleeve: Image {
+                width: root.compact ? 38px : 56px; height: self.width;
+                source: root.kind == EmptyKind.error ? @image-url("icons/retry.svg")
+                    : root.kind == EmptyKind.favorites ? @image-url("icons/heart.svg")
+                    : root.kind == EmptyKind.search || root.kind == EmptyKind.filtered || root.kind == EmptyKind.guest ? @image-url("icons/search.svg")
+                    : @image-url("icons/disc.svg");
+                colorize: Theme.accent;
+            }
+        }
+        if root.height > 72px: Text {
+            text: root.title; font-size: root.compact ? 17px : 22px; font-weight: 600;
+            color: Theme.ink; min-width: 0px; overflow: elide; horizontal-alignment: center;
+        }
+        if root.description != "" && root.height >= 146px: Text {
+            text: root.description; font-size: 13px; color: Theme.muted;
+            wrap: word-wrap; max-height: 40px; overflow: elide; min-width: 0px; horizontal-alignment: center;
+        }
+        HorizontalLayout {
+            alignment: center; spacing: 8px;
+            if root.kind == EmptyKind.library: ActionButton {
+                text: root.mobile ? "导入音乐" : "添加音乐目录"; primary: true;
+                clicked => { root.action("add-folder"); }
+            }
+            if root.kind == EmptyKind.scanning: ActionButton { text: "取消扫描"; clicked => { root.action("cancel-scan"); } }
+            if root.kind == EmptyKind.playlists: ActionButton { text: "创建歌单"; primary: true; clicked => { root.create(); } }
+            if root.kind == EmptyKind.filtered: ActionButton { text: "清除筛选"; primary: true; clicked => { root.reset-filter(); } }
+            if root.kind == EmptyKind.guest: ActionButton { text: "关闭筛选"; primary: true; clicked => { root.show-all(); } }
+            if root.kind == EmptyKind.favorites || root.kind == EmptyKind.playlist: ActionButton {
+                text: "浏览歌曲"; primary: true; clicked => { root.browse(); }
+            }
+            if root.kind == EmptyKind.search: ActionButton { text: "返回列表"; clicked => { root.return-to-list(); } }
+            if root.kind == EmptyKind.error && root.more-label == "": ActionButton {
+                text: "重试"; primary: true; clicked => { root.action("retry-page"); }
+            }
+            if root.more-label != "": ActionButton { text: root.more-label; clicked => { root.action("more"); } }
+        }
+    }
+}

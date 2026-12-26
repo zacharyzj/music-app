@@ -303,6 +303,14 @@ impl Worker {
     }
 }
 
+fn upload_tracks(items: impl Iterator<Item = impl std::ops::Deref<Target = Item>>) -> Vec<Item> {
+    let mut seen = HashSet::new();
+    items
+        .filter(|t| t.kind == "track" && seen.insert(t.key.clone()))
+        .map(|t| (*t).clone())
+        .collect()
+}
+
 pub(super) fn install(
     ui: &AppWindow,
     state: Rc<RefCell<UiState>>,
@@ -347,16 +355,10 @@ pub(super) fn install(
             return;
         }
         let tracks = if queue {
-            &s.queue.items
+            upload_tracks(s.queue.items.iter())
         } else {
-            &s.local_playlist.tracks
+            upload_tracks(s.local_playlist.tracks.iter())
         };
-        let mut seen = HashSet::new();
-        let tracks: Vec<_> = tracks
-            .iter()
-            .filter(|t| t.kind == "track" && seen.insert(&t.key))
-            .cloned()
-            .collect();
         if tracks.is_empty() {
             ui.set_cloud_status("列表中没有可上传的歌曲".into());
             return;

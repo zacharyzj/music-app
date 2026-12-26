@@ -35,11 +35,16 @@ impl PlaylistPageMeta {
     }
 }
 
+enum Confirmation {
+    Track(Box<PendingPlaylistRemove>),
+    LocalPlaylist { id: String, title: String },
+}
+
 #[derive(Default)]
 pub(super) struct PlaylistRemoveState {
     pub editable: bool,
     pub fixed_favorites: bool,
-    pub confirm: Option<PendingPlaylistRemove>,
+    confirm: Option<Confirmation>,
     pub inflight: HashMap<RemovalKey, PendingPlaylistRemove>,
     pub pending_favorites: HashMap<favorites::FavoriteKey, (String, String)>,
 }
@@ -166,10 +171,21 @@ impl UiState {
             is_favorites,
             track: item,
         };
-        self.playlist_remove.confirm = Some(pending);
+        self.playlist_remove.confirm = Some(Confirmation::Track(Box::new(pending)));
         ui.set_remove_confirm_title("从歌单删除歌曲".into());
         ui.set_remove_confirm_message(message.into());
         ui.set_remove_confirm_notice(notice.into());
+        ui.set_show_remove_confirm(true);
+    }
+
+    pub(super) fn request_playlist_delete(&mut self, ui: &AppWindow, id: String, title: String) {
+        ui.set_remove_confirm_title("删除本地歌单".into());
+        ui.set_remove_confirm_message(format!("确认删除歌单「{title}」？").into());
+        ui.set_remove_confirm_notice(
+            "删除后无法恢复。音频文件、喜欢的歌曲和其他歌单不受影响。".into(),
+        );
+        // The list may be refreshed and re-sorted while the dialog is open.
+        self.playlist_remove.confirm = Some(Confirmation::LocalPlaylist { id, title });
         ui.set_show_remove_confirm(true);
     }
 
@@ -182,8 +198,19 @@ impl UiState {
     ) {
         let pending = self.playlist_remove.confirm.take();
         ui.set_show_remove_confirm(false);
-        let Some(pending) = pending.filter(|_| confirmed) else {
-            return;
+        let pending = match pending.filter(|_| confirmed) {
+            Some(Confirmation::Track(track)) => *track,
+            Some(Confirmation::LocalPlaylist { id, title }) => {
+                send(
+                    jobs,
+                    generation,
+                    "local",
+                    "deletePlaylist",
+                    json!({"id":id, "name":title}),
+                );
+                return;
+            }
+            None => return,
         };
         if pending.is_favorites {
             let fav_key = favorites::FavoriteKey::of(&pending.track);

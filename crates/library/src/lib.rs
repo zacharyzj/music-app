@@ -1,19 +1,21 @@
+mod catalog;
 mod playlists;
+mod queue_store;
+mod scan;
 use anyhow::Result;
-use lofty::{
-    file::{AudioFile, TaggedFileExt},
-    tag::Accessor,
-};
+pub use catalog::PAGE_SIZE;
+use lofty::file::AudioFile;
 use music_core::*;
+pub use queue_store::QueueSnapshot;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
-use std::{
-    collections::{HashMap, HashSet},
-    path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
-};
+use std::path::{Path, PathBuf};
+
 pub fn downloaded_audio(path: &Path) -> Result<(&'static str, u64)> {
-    use lofty::{file::FileType, probe::Probe};
+    use lofty::{
+        file::{FileType, TaggedFileExt},
+        probe::Probe,
+    };
     let tagged = Probe::open(path)?.guess_file_type()?.read()?;
     let extension = match tagged.file_type() {
         FileType::Mpeg => "mp3",
@@ -35,6 +37,8 @@ pub fn downloaded_audio(path: &Path) -> Result<(&'static str, u64)> {
 pub struct Library {
     pub db: Connection,
     root: PathBuf,
+    catalog: catalog::Paging,
+    pages: queue_store::PageStore,
 }
 impl Library {
     pub fn open(root: &Path) -> Result<Self> {
@@ -43,26 +47,81 @@ impl Library {
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY,value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS tracks(id TEXT PRIMARY KEY,path TEXT UNIQUE NOT NULL,root TEXT NOT NULL,stamp TEXT NOT NULL,data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS liked(id TEXT PRIMARY KEY); CREATE TABLE IF NOT EXISTS playlists(id TEXT PRIMARY KEY,name TEXT NOT NULL,tracks TEXT NOT NULL);")?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS liked_plugin_tracks(source TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(source,id))")?;
+        catalog::install(&db)?;
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS queue_pages(id INTEGER PRIMARY KEY,data TEXT NOT NULL)",
+        )?;
         Ok(Self {
             db,
             root: root.into(),
+            catalog: catalog::Paging::default(),
+            pages: queue_store::PageStore::default(),
         })
     }
-    pub fn get(&self, key: &str) -> Value {
-        self.db
-            .query_row("SELECT value FROM kv WHERE key=?1", [key], |r| {
-                r.get::<_, String>(0)
-            })
-            .ok()
-            .and_then(|v| serde_json::from_str(&v).ok())
-            .unwrap_or(Value::Null)
+    /// Upgrade old catalogs on the scan worker, without blocking the UI thread.
+    pub fn prepare_search(&self) -> Result<()> {
+        catalog::search::rebuild(&self.db)
     }
+
+    pub fn get(&self, key: &str) -> Value {
+        self.get_serialized(key).unwrap_or_default()
+    }
+
+    /// Decode directly from SQLite while the row is alive. Large queues do not
+    /// need a second copy of the JSON text or an intermediate Value tree.
+    pub fn get_serialized<T: serde::de::DeserializeOwned>(&self, key: &str) -> Option<T> {
+        self.try_get_serialized(key).ok().flatten()
+    }
+
+    fn try_get_serialized<T: serde::de::DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
+        let mut stmt = self
+            .db
+            .prepare_cached("SELECT value FROM kv WHERE key=?1")?;
+        let mut rows = stmt.query([key])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        Ok(Some(serde_json::from_str(row.get_ref(0)?.as_str()?)?))
+    }
+
     pub fn set(&self, key: &str, v: Value) -> Result<()> {
+        self.set_serialized(key, &v)
+    }
+    pub fn set_serialized(&self, key: &str, v: &impl serde::Serialize) -> Result<()> {
         self.db.execute(
             "INSERT INTO kv VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            params![key, v.to_string()],
+            params![key, serde_json::to_string(v)?],
         )?;
         Ok(())
+    }
+    /// Read related session keys in a single snapshot.
+    pub fn transaction<T>(&self, f: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
+        self.transact(rusqlite::TransactionBehavior::Deferred, f)
+    }
+
+    /// Take the writer lock before checking revisions. This avoids upgrading a
+    /// stale WAL snapshot if a concurrent scan commits between reads and writes.
+    pub fn write_transaction<T>(&self, f: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
+        self.transact(rusqlite::TransactionBehavior::Immediate, f)
+    }
+
+    fn transact<T>(
+        &self,
+        behavior: rusqlite::TransactionBehavior,
+        f: impl FnOnce(&Self) -> Result<T>,
+    ) -> Result<T> {
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, behavior)?;
+        // Never publish new lazy page IDs on a rollback or failed COMMIT.
+        // Clear any abandoned session (e.g. an unwound transaction) first.
+        self.pages.take();
+        let result = f(self);
+        let pending = self.pages.take();
+        let result = result?;
+        tx.commit()?;
+        if let Some(pending) = pending {
+            pending.committed(self);
+        }
+        Ok(result)
     }
     pub fn has_playlist(&self, id: &str) -> Result<bool> {
         Ok(self.db.query_row(
@@ -81,135 +140,6 @@ impl Library {
             folders.push(path);
         }
         self.set("folders", json!(folders))
-    }
-    pub fn scan(&mut self, cancel: &AtomicBool) -> Result<Vec<String>> {
-        let mut warnings = Vec::new();
-        let mut folders = self.folders();
-        if let Ok(downloads) = self.root.join("downloads").canonicalize() {
-            let downloads = downloads.to_string_lossy().into_owned();
-            if !folders.contains(&downloads) {
-                folders.push(downloads);
-            }
-        }
-        for folder in folders {
-            let mut found = HashSet::new();
-            let mut complete = true;
-            let mut updates = Vec::new();
-            for entry in walkdir::WalkDir::new(&folder).follow_links(false) {
-                if cancel.load(Ordering::Relaxed) {
-                    return Ok(vec!["扫描已取消，原索引保留".into()]);
-                }
-                let entry = match entry {
-                    Ok(x) => x,
-                    Err(e) => {
-                        complete = false;
-                        warnings.push(e.to_string());
-                        continue;
-                    }
-                };
-                if !entry.file_type().is_file() {
-                    continue;
-                }
-                let p = entry.path();
-                let ext = p
-                    .extension()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_ascii_lowercase();
-                if ![
-                    "mp3", "flac", "m4a", "wav", "ogg", "opus", "ape", "aif", "aiff", "aac",
-                ]
-                .contains(&ext.as_str())
-                {
-                    continue;
-                }
-                let path = p.to_string_lossy().to_string();
-                found.insert(path.clone());
-                let meta = match p.metadata() {
-                    Ok(v) => v,
-                    Err(e) => {
-                        complete = false;
-                        warnings.push(e.to_string());
-                        continue;
-                    }
-                };
-                let stamp = format!("{}:{:?}", meta.len(), meta.modified());
-                let old = self
-                    .db
-                    .query_row("SELECT id,stamp FROM tracks WHERE path=?1", [&path], |r| {
-                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                    })
-                    .ok();
-                if old.as_ref().is_some_and(|v| v.1 == stamp) {
-                    continue;
-                }
-                let id = old
-                    .map(|v| v.0)
-                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-                let mut item = Item {
-                    key: ResourceKey {
-                        source: "local".into(),
-                        id: id.clone(),
-                    },
-                    kind: "track".into(),
-                    title: p
-                        .file_stem()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .to_string(),
-                    ..Default::default()
-                };
-                match lofty::read_from_path(p) {
-                    Ok(tagged) => {
-                        item.duration_ms = tagged.properties().duration().as_millis() as u64;
-                        if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
-                            item.title = tag.title().map(|s| s.to_string()).unwrap_or(item.title);
-                            item.artist = tag.artist().map(|s| s.to_string()).unwrap_or_default();
-                            item.album = tag.album().map(|s| s.to_string()).unwrap_or_default();
-                            if let Some(pic) = tag.pictures().first() {
-                                let covers = self.root.join("covers");
-                                std::fs::create_dir_all(&covers)?;
-                                let cover = covers.join(format!("{id}.img"));
-                                std::fs::write(&cover, pic.data())?;
-                                item.cover = cover.to_string_lossy().to_string();
-                            }
-                        }
-                    }
-                    Err(e) => warnings.push(format!("{}：标签不可读 ({e})", p.display())),
-                }
-                if item.cover.is_empty() {
-                    for name in ["cover.jpg", "folder.jpg", "cover.png", "folder.png"] {
-                        let cover = p.parent().unwrap().join(name);
-                        if cover.exists() {
-                            item.cover = cover.to_string_lossy().to_string();
-                            break;
-                        }
-                    }
-                }
-                item.subtitle = format!("{} · {}", item.artist, item.album);
-                updates.push((id, path, stamp, serde_json::to_string(&item)?));
-            }
-            if cancel.load(Ordering::Relaxed) {
-                return Ok(vec!["扫描已取消".into()]);
-            }
-            let tx = self.db.transaction()?;
-            for (id, path, stamp, data) in updates {
-                tx.execute("INSERT INTO tracks VALUES(?1,?2,?3,?4,?5) ON CONFLICT(path) DO UPDATE SET stamp=excluded.stamp,data=excluded.data",params![id,path,folder,stamp,data])?;
-            }
-            if complete {
-                let paths: Vec<String> = tx
-                    .prepare("SELECT path FROM tracks WHERE root=?1")?
-                    .query_map([&folder], |r| r.get(0))?
-                    .collect::<std::result::Result<_, _>>()?;
-                for p in paths {
-                    if !found.contains(&p) {
-                        tx.execute("DELETE FROM tracks WHERE path=?1", [p])?;
-                    }
-                }
-            }
-            tx.commit()?;
-        }
-        Ok(warnings)
     }
     pub fn downloaded_path(&self, key: &ResourceKey) -> Option<PathBuf> {
         self.downloaded_path_with_quality(key, None)
@@ -243,85 +173,57 @@ impl Library {
         let meta = path.metadata()?;
         let stamp = format!("{}:{:?}", meta.len(), meta.modified());
         let path = path.to_string_lossy();
-        let tx = self.db.transaction()?;
-        let local_id: Option<String> = tx
-            .query_row(
-                "SELECT id FROM tracks WHERE path=?1",
-                [path.as_ref()],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let remote = download_key(&item.key, None);
-        let variant = quality.map(|quality| download_key(&item.key, Some(quality)));
-        item.key = ResourceKey {
-            source: "local".into(),
-            id: local_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
-        };
-        item.unavailable = false;
-        item.cover.clear();
-        tx.execute("INSERT INTO tracks VALUES(?1,?2,?3,?4,?5) ON CONFLICT(path) DO UPDATE SET stamp=excluded.stamp,data=excluded.data",
-            params![item.key.id, path, directory.to_string_lossy(), stamp, serde_json::to_string(&item)?])?;
-        let id = json!(item.key.id).to_string();
-        for key in std::iter::once(remote).chain(variant) {
+        catalog::write_tracks(&mut self.db, 1, |tx, groups, changes| {
+            let local_id: Option<String> = tx
+                .query_row(
+                    "SELECT id FROM tracks WHERE path=?1",
+                    [path.as_ref()],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let was_present = local_id.is_some();
+            let remote = download_key(&item.key, None);
+            let variant = quality.map(|quality| download_key(&item.key, Some(quality)));
+            item.key = ResourceKey {
+                source: "local".into(),
+                id: local_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+            };
+            item.unavailable = false;
+            item.cover.clear();
             tx.execute(
-                "INSERT OR REPLACE INTO kv(key,value) VALUES(?1,?2)",
-                params![key, id],
+                "INSERT INTO tracks VALUES(?1,?2,?3,?4,?5)
+                 ON CONFLICT(path) DO UPDATE SET stamp=excluded.stamp,data=excluded.data",
+                params![
+                    item.key.id,
+                    path,
+                    directory.to_string_lossy(),
+                    stamp,
+                    serde_json::to_string(&item)?
+                ],
             )?;
-        }
-        tx.commit()?;
-        Ok(())
+            changes.before(tx, path.as_ref());
+            tx.execute(
+                catalog::search::UPSERT,
+                params![path, catalog::search::terms(&item), item.artist, item.album],
+            )?;
+            groups.record(tx, path.as_ref(), &item, was_present)?;
+            let id = json!(item.key.id).to_string();
+            for key in std::iter::once(remote).chain(variant) {
+                tx.execute(
+                    "INSERT OR REPLACE INTO kv(key,value) VALUES(?1,?2)",
+                    params![key, id],
+                )?;
+            }
+            Ok(())
+        })
     }
 
-    pub fn tracks(&self) -> Result<Vec<Item>> {
-        let strings: Vec<String> = self
-            .db
-            .prepare("SELECT data FROM tracks ORDER BY path")?
-            .query_map([], |r| r.get(0))?
-            .collect::<std::result::Result<_, _>>()?;
-        Ok(strings
-            .iter()
-            .filter_map(|s| serde_json::from_str(s).ok())
-            .collect())
-    }
     pub fn path(&self, id: &str) -> Result<PathBuf> {
         Ok(PathBuf::from(self.db.query_row(
             "SELECT path FROM tracks WHERE id=?1",
             [id],
             |r| r.get::<_, String>(0),
         )?))
-    }
-    pub fn playlist_choices(&self) -> Result<Vec<Item>> {
-        Ok(self
-            .db
-            .prepare("SELECT id,name FROM playlists ORDER BY name,id")?
-            .query_map([], |r| {
-                Ok(Item {
-                    key: ResourceKey {
-                        source: "local".into(),
-                        id: r.get(0)?,
-                    },
-                    title: r.get(1)?,
-                    kind: "playlist".into(),
-                    ..Default::default()
-                })
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?)
-    }
-    fn playlist_page(&self, query: &str, offset: u64) -> Result<Value> {
-        let query = query.to_lowercase();
-        let filtered: Vec<_> = self
-            .playlist_choices()?
-            .into_iter()
-            .filter(|v| v.title.to_lowercase().contains(&query))
-            .collect();
-        let start = usize::try_from(offset).unwrap_or(usize::MAX);
-        let more = filtered.len() > start.saturating_add(100);
-        Ok(json!(Page {
-            title: "本地歌单".into(),
-            items: filtered.into_iter().skip(start).take(100).collect(),
-            offset,
-            more
-        }))
     }
     fn run(&mut self, r: Request) -> Result<Value> {
         let a = r.args;
@@ -393,85 +295,7 @@ impl Library {
                 )?;
                 Ok(Value::Null)
             }
-            "playlists" => self.playlist_page("", a["offset"].as_u64().unwrap_or(0)),
-            "search" if a["kind"] == "playlist" => self.playlist_page(
-                a["query"].as_str().unwrap_or(""),
-                a["offset"].as_u64().unwrap_or(0),
-            ),
-            _ => {
-                let (mut title, mut tracks) = match r.op.as_str() {
-                    "playlist" => self.playlist_items(id)?,
-                    "liked" => ("喜欢的歌曲".into(), self.liked_items()?),
-                    _ => ("本地音乐".into(), self.tracks()?),
-                };
-                match r.op.as_str() {
-                    "album" => {
-                        tracks.retain(|v| format!("{}\u{1f}{}", v.artist, v.album) == id);
-                        title = tracks.first().map(|v| v.album.clone()).unwrap_or_default();
-                    }
-                    "artist" => {
-                        tracks.retain(|v| v.artist == id);
-                        title = id.into();
-                    }
-                    "home" | "search" | "library" | "playlist" | "liked" => {}
-                    _ => anyhow::bail!("不支持此本地操作"),
-                }
-                let query = a["query"].as_str().unwrap_or("").to_lowercase();
-                tracks.retain(|v| {
-                    format!("{} {} {}", v.title, v.artist, v.album)
-                        .to_lowercase()
-                        .contains(&query)
-                        || v.search_aliases
-                            .iter()
-                            .any(|alias| alias.to_lowercase().contains(&query))
-                });
-                let kind = a["kind"].as_str().unwrap_or("track");
-                if ["album", "artist"].contains(&kind) {
-                    let mut seen = HashSet::new();
-                    tracks = tracks
-                        .into_iter()
-                        .filter_map(|v| {
-                            let id = if kind == "album" {
-                                format!("{}\u{1f}{}", v.artist, v.album)
-                            } else {
-                                v.artist.clone()
-                            };
-                            if !seen.insert(id.clone()) {
-                                return None;
-                            }
-                            Some(Item {
-                                key: ResourceKey {
-                                    source: "local".into(),
-                                    id,
-                                },
-                                kind: kind.into(),
-                                title: if kind == "album" { v.album } else { v.artist },
-                                subtitle: v.subtitle,
-                                cover: v.cover,
-                                ..Default::default()
-                            })
-                        })
-                        .collect();
-                }
-                let offset = a["offset"].as_u64().unwrap_or(0);
-                // Album playback and playlist filtering need the entire collection.
-                let limit = if matches!(r.op.as_str(), "album" | "playlist" | "liked") {
-                    tracks.len()
-                } else {
-                    100
-                };
-                let more = tracks.len().saturating_sub(offset as usize) > limit;
-                Ok(json!(Page {
-                    title,
-                    items: tracks
-                        .into_iter()
-                        .skip(offset as usize)
-                        .take(limit)
-                        .collect(),
-                    offset,
-                    more
-                }))
-            }
+            op => Ok(json!(self.catalog_page(op, &a)?)),
         }
     }
 }
@@ -489,6 +313,46 @@ impl MusicSource for Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn download_reuses_id_from_a_pending_scan_commit() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let downloads = dir.path().join("downloads");
+        std::fs::create_dir(&downloads)?;
+        let path = downloads.join("track.mp3");
+        std::fs::write(&path, b"fixture")?;
+        let mut lib = Library::open(dir.path())?;
+        let scanner = Library::open(dir.path())?;
+        scanner.db.execute_batch("BEGIN IMMEDIATE")?;
+        scanner.db.execute(
+            "INSERT INTO tracks VALUES('scanned',?1,?2,'','{}')",
+            params![
+                path.canonicalize()?.to_string_lossy(),
+                downloads.canonicalize()?.to_string_lossy()
+            ],
+        )?;
+        // Release the competing writer exactly when indexing encounters it.
+        lib.db.busy_handler(Some(move |attempt| {
+            attempt == 0 && scanner.db.execute_batch("COMMIT").is_ok()
+        }))?;
+        let remote = ResourceKey {
+            source: "test".into(),
+            id: "1".into(),
+        };
+        lib.index_download(
+            &path,
+            Item {
+                key: remote.clone(),
+                kind: "track".into(),
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(lib.downloaded_path(&remote), Some(path.canonicalize()?));
+        assert_eq!(lib.tracks()?[0].key.id, "scanned");
+        Ok(())
+    }
+
     #[test]
     fn persist_and_playlist() {
         let dir = tempfile::tempdir().unwrap();

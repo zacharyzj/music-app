@@ -1,6 +1,10 @@
 use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::Arc;
+
+mod queue_items;
+pub use queue_items::{QueueItems, QueuePage};
 
 pub const ABI_VERSION: u32 = 1;
 pub const MAX_MESSAGE: usize = 16 * 1024 * 1024;
@@ -9,7 +13,7 @@ pub struct ResourceKey {
     pub source: String,
     pub id: String,
 }
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Item {
     pub key: ResourceKey,
@@ -160,9 +164,9 @@ pub enum PlaybackMode {
     Shuffle,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Queue {
-    pub items: Vec<Item>,
+    pub items: QueueItems,
     pub index: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub album_origin: Option<ResourceKey>,
@@ -173,11 +177,30 @@ pub struct Queue {
     shuffle: bool,
     // The cursor always indexes items. Only the playback order changes in shuffle mode.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    shuffle_order: Vec<usize>,
+    shuffle_order: Arc<Vec<usize>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     override_repeat: bool,
 }
 impl Queue {
+    /// Preserve all mode and cursor fields, including the transient repeat
+    /// override. Large sequences have independent lifetimes in the store.
+    pub fn storage_parts(&self) -> (Self, Arc<Vec<usize>>) {
+        let mut header = self.clone();
+        header.items = QueueItems::default();
+        let order = std::mem::take(&mut header.shuffle_order);
+        (header, order)
+    }
+
+    pub fn with_sequences(mut self, items: QueueItems, order: Vec<usize>) -> Self {
+        self.items = items;
+        self.shuffle_order = Arc::new(order);
+        self
+    }
+
+    pub fn same_except_covers(&self, other: &Self) -> bool {
+        self.storage_parts() == other.storage_parts() && self.items.same_except_covers(&other.items)
+    }
+
     pub fn playback_mode(&self) -> PlaybackMode {
         match (self.shuffle, self.repeat) {
             (true, _) => PlaybackMode::Shuffle,
@@ -195,7 +218,7 @@ impl Queue {
             PlaybackMode::RepeatOne => self.shuffle = true,
             PlaybackMode::Shuffle => {
                 self.shuffle = false;
-                self.shuffle_order.clear();
+                self.shuffle_order = Arc::default();
                 self.repeat = 0;
             }
         }
@@ -203,16 +226,16 @@ impl Queue {
 
     pub fn toggle_shuffle(&mut self) {
         self.shuffle = !self.shuffle;
-        self.shuffle_order.clear();
+        self.shuffle_order = Arc::default();
         self.override_repeat = false;
     }
 
-    pub fn replace(&mut self, items: Vec<Item>, index: Option<usize>, random: u64) {
-        self.items = items;
+    pub fn replace(&mut self, items: impl Into<QueueItems>, index: Option<usize>, random: u64) {
+        self.items = items.into();
         self.index = index;
         self.album_origin = None;
         self.override_repeat = false;
-        self.shuffle_order.clear();
+        self.shuffle_order = Arc::default();
         self.prepare_order(random);
     }
 
@@ -220,7 +243,7 @@ impl Queue {
     pub fn prepare_order(&mut self, random: u64) {
         self.index = self.index.filter(|&i| i < self.items.len());
         if !self.shuffle {
-            self.shuffle_order.clear();
+            self.shuffle_order = Arc::default();
             return;
         }
         if self.shuffle_order.len() == self.items.len() {
@@ -233,7 +256,7 @@ impl Queue {
                 return;
             }
         }
-        self.shuffle_order = self.shuffled_indices(random, self.index);
+        self.shuffle_order = Arc::new(self.shuffled_indices(random, self.index));
     }
 
     fn shuffled_indices(&self, random: u64, first: Option<usize>) -> Vec<usize> {
@@ -265,7 +288,7 @@ impl Queue {
     pub fn push(&mut self, item: Item) {
         self.album_origin = None;
         if self.shuffle && self.shuffle_order.len() == self.items.len() {
-            self.shuffle_order.push(self.items.len());
+            Arc::make_mut(&mut self.shuffle_order).push(self.items.len());
         }
         self.items.push(item);
     }
@@ -280,16 +303,22 @@ impl Queue {
             let Some(from) = self.shuffle_order.iter().position(|&i| i == index) else {
                 return false;
             };
-            self.shuffle_order.remove(from);
+            Arc::make_mut(&mut self.shuffle_order).remove(from);
             target -= usize::from(from < target);
-            self.shuffle_order.insert(target, index);
+            Arc::make_mut(&mut self.shuffle_order).insert(target, index);
         } else {
-            let item = self.items.remove(index);
+            // A broken deferred page supplies unavailable rows to the view.
+            // Never move one of these placeholders into a healthy page.
+            if !self.items.is_readable(index)
+                || (target < self.items.len() && !self.items.is_readable(target))
+            {
+                return false;
+            }
             if index < target {
                 target -= 1;
                 self.index = Some(target - 1);
             }
-            self.items.insert(target, item);
+            self.items.move_to(index, target);
         }
         self.album_origin = None;
         self.override_repeat = self.playback_mode() == PlaybackMode::RepeatOne;
@@ -305,35 +334,53 @@ impl Queue {
     pub fn select_manually(&mut self, index: usize, random: u64) {
         self.select(index);
         if self.shuffle {
-            self.shuffle_order = self.shuffled_indices(random, self.index);
+            self.shuffle_order = Arc::new(self.shuffled_indices(random, self.index));
         }
     }
 
     /// Insert at a displayed position without disturbing the underlying playlist or cursor.
     pub fn insert_shuffled(&mut self, position: usize, item: Item) {
         debug_assert!(self.shuffle && self.shuffle_order.len() == self.items.len());
-        self.shuffle_order.insert(position, self.items.len());
+        Arc::make_mut(&mut self.shuffle_order).insert(position, self.items.len());
         self.items.push(item);
     }
 
-    pub fn retain(&mut self, mut keep: impl FnMut(&Item) -> bool) {
-        let mut indices = Vec::with_capacity(self.items.len());
+    pub fn retain(&mut self, keep: impl FnMut(&Item) -> bool) {
+        self.retain_items(false, keep);
+    }
+
+    /// Exclude temporary in-memory entries without opening untouched pages.
+    pub fn retain_loaded(&mut self, keep: impl FnMut(&Item) -> bool) {
+        self.retain_items(true, keep);
+    }
+
+    fn retain_items(&mut self, loaded_only: bool, mut keep: impl FnMut(&Item) -> bool) {
+        // Sequential playback only needs the new cursor. A permutation
+        // additionally needs a compact mapping from old to new positions.
+        let mut remap =
+            (!self.shuffle_order.is_empty()).then(|| Vec::with_capacity(self.items.len()));
+        let mut old = 0;
         let mut next = 0;
-        self.items.retain(|item| {
-            let retain = keep(item);
-            indices.push(retain.then_some(next));
+        let mut cursor = None;
+        self.items.retain(loaded_only, |item| {
+            let retain = item.is_none_or(&mut keep);
+            if let Some(indices) = &mut remap {
+                indices.push(if retain { next } else { usize::MAX });
+            }
+            if retain && self.index == Some(old) {
+                cursor = Some(next);
+            }
+            old += 1;
             next += usize::from(retain);
             retain
         });
-        self.index = self.index.and_then(|i| indices[i]);
-        self.shuffle_order.retain_mut(|i| {
-            if let Some(new) = indices[*i] {
-                *i = new;
-                true
-            } else {
-                false
-            }
-        });
+        self.index = cursor;
+        if let Some(indices) = remap {
+            Arc::make_mut(&mut self.shuffle_order).retain_mut(|i| {
+                *i = indices[*i];
+                *i != usize::MAX
+            });
+        }
     }
 
     pub fn previous_available(&mut self, playable: impl Fn(&Item) -> bool) -> Option<Item> {
@@ -341,32 +388,36 @@ impl Queue {
         let index = self
             .playback_order()
             .take(end)
-            .rfind(|&i| playable(&self.items[i]))?;
+            .rfind(|&i| playable(&self.items.item(i)))?;
         self.select(index);
-        Some(self.items[index].clone())
+        Some((*self.items.item(index)).clone())
+    }
+
+    /// UI markers may stop early to avoid paging in the entire queue.
+    /// Actual playback always considers every candidate in the same order.
+    pub fn next_candidates(&self, natural: bool) -> impl Iterator<Item = usize> + '_ {
+        let mode = self.playback_mode();
+        let repeat = self.index.filter(|&i| {
+            mode == PlaybackMode::RepeatOne
+                && natural
+                && !self.override_repeat
+                && i < self.items.len()
+        });
+        let start = self.position().map_or(0, |i| i + 1);
+        let wrap = if mode == PlaybackMode::RepeatAll {
+            start
+        } else {
+            0
+        };
+        repeat
+            .into_iter()
+            .chain(self.playback_order().skip(start))
+            .chain(self.playback_order().take(wrap))
     }
 
     pub fn next_index(&self, natural: bool, playable: impl Fn(&Item) -> bool) -> Option<usize> {
-        let mode = self.playback_mode();
-        if mode == PlaybackMode::RepeatOne
-            && natural
-            && !self.override_repeat
-            && let Some(i) = self.index
-            && self.items.get(i).is_some_and(&playable)
-        {
-            return Some(i);
-        }
-        let start = self.position().map_or(0, |i| i + 1);
-        let mut order = self.playback_order().skip(start);
-        order.find(|&i| playable(&self.items[i])).or_else(|| {
-            if mode == PlaybackMode::RepeatAll {
-                self.playback_order()
-                    .take(start)
-                    .find(|&i| playable(&self.items[i]))
-            } else {
-                None
-            }
-        })
+        self.next_candidates(natural)
+            .find(|&i| playable(&self.items.item(i)))
     }
 
     pub fn advance(&mut self, natural: bool, random: u64) -> Option<Item> {
@@ -393,27 +444,27 @@ impl Queue {
             let mut order = self.shuffled_indices(random, None);
             let first = order
                 .iter()
-                .position(|&i| Some(i) != self.index && playable(&self.items[i]))
-                .or_else(|| order.iter().position(|&i| playable(&self.items[i])))?;
+                .position(|&i| Some(i) != self.index && playable(&self.items.item(i)))
+                .or_else(|| order.iter().position(|&i| playable(&self.items.item(i))))?;
             order.swap(0, first);
-            self.shuffle_order = order;
+            self.shuffle_order = Arc::new(order);
             self.shuffle_order[0]
         } else {
             return None;
         };
         self.select(next);
-        self.items.get(next).cloned()
+        self.items.get(next).as_deref().cloned()
     }
     pub fn remove(&mut self, n: usize) {
-        if n >= self.items.len() {
+        if !self.items.is_readable(n) {
             return;
         }
         self.album_origin = None;
         if self.index == Some(n) || self.index.map_or(0, |i| i + 1) == n {
             self.override_repeat = false;
         }
-        self.shuffle_order.retain(|&i| i != n);
-        for i in &mut self.shuffle_order {
+        Arc::make_mut(&mut self.shuffle_order).retain(|&i| i != n);
+        for i in Arc::make_mut(&mut self.shuffle_order) {
             if *i > n {
                 *i -= 1;
             }
@@ -545,7 +596,7 @@ mod tests {
     #[test]
     fn queue_end_and_remove() {
         let mut q = Queue {
-            items: vec![Item::default(); 2],
+            items: vec![Item::default(); 2].into(),
             index: Some(0),
             ..Default::default()
         };
@@ -561,7 +612,7 @@ mod tests {
     fn playback_mode_drives_manual_and_automatic_advance() {
         use PlaybackMode::*;
         let mut q = Queue {
-            items: vec![Item::default(); 3],
+            items: vec![Item::default(); 3].into(),
             index: Some(2),
             ..Default::default()
         };
@@ -587,7 +638,7 @@ mod tests {
         q.index = None;
         assert!(q.advance(false, 2).is_some());
         assert_eq!(q.index, Some(order[0]));
-        q.items.truncate(1);
+        q.items = vec![(*q.items.item(0)).clone()].into();
         q.index = Some(0);
         assert!(q.advance(true, 0).is_some());
         q.cycle_playback_mode();
@@ -611,7 +662,7 @@ mod tests {
 
     fn titles(q: &Queue) -> Vec<String> {
         q.playback_order()
-            .map(|i| q.items[i].title.clone())
+            .map(|i| q.items.item(i).title.clone())
             .collect()
     }
 
@@ -625,7 +676,7 @@ mod tests {
         let mut sorted = order.clone();
         sorted.sort_unstable();
         assert_eq!(sorted, (0..7).collect::<Vec<_>>());
-        q.items[order[1]].unavailable = true;
+        q.items.item_mut(order[1]).unavailable = true;
         let available = |t: &Item| !t.unavailable;
         q.advance_available(false, 12, available).unwrap();
         assert_eq!(q.index, Some(order[2]));
@@ -748,11 +799,11 @@ mod tests {
         assert_eq!(advance(&mut queue, true), Some(1));
         queue.cycle_playback_mode();
         assert_eq!(advance(&mut queue, true), Some(1));
-        queue.items[1].unavailable = true;
+        queue.items.item_mut(1).unavailable = true;
         assert_eq!(advance(&mut queue, true), Some(3));
         queue.cycle_playback_mode();
         assert_eq!(advance(&mut queue, false), Some(3));
-        queue.items[3].unavailable = true;
+        queue.items.item_mut(3).unavailable = true;
         assert_eq!(advance(&mut queue, false), None);
     }
 
@@ -771,7 +822,7 @@ mod tests {
         assert_eq!(saved["shuffle"], true);
         let restored: Queue = serde_json::from_value(saved).unwrap();
         assert_eq!(restored.playback_mode(), PlaybackMode::Shuffle);
-        assert_eq!(restored.items[restored.index.unwrap()].title, "A");
+        assert_eq!(restored.items.item(restored.index.unwrap()).title, "A");
     }
     #[test]
     fn lrc_multiple_offset() {

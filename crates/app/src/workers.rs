@@ -15,6 +15,8 @@ use std::{
     thread,
 };
 
+mod scan;
+
 pub(super) struct Workers {
     pub root: PathBuf,
     pub library: Arc<Mutex<Library>>,
@@ -30,18 +32,37 @@ struct PluginWorker {
     thread: thread::JoinHandle<()>,
 }
 
+impl Reply {
+    fn from_job(job: Job, result: Result<Value>) -> Self {
+        Self {
+            source: job.source,
+            op: job.request.op,
+            args: job.request.args,
+            generation: job.generation,
+            value: result.map_err(|error| error.to_string()),
+        }
+    }
+}
+
 impl Workers {
     pub fn start(self, jobs: mpsc::Receiver<Job>, cancel: Arc<AtomicBool>) {
         let ctx = Arc::new(self);
         thread::spawn(move || {
             let mut plugins = HashMap::new();
+            let scans = scan::start(ctx.root.clone(), ctx.out.clone(), cancel.clone());
             for job in jobs {
                 if ctx.obsolete(&job) {
                     continue;
                 }
                 if job.source == "local" {
-                    let result = ctx.local(&job.request, &cancel, &mut plugins);
-                    ctx.reply(job, result);
+                    if job.request.op == "scan" {
+                        if let Err(error) = scans.send(job) {
+                            ctx.reply(error.0, Err(anyhow!("扫描线程已停止")));
+                        }
+                    } else {
+                        let result = ctx.local(&job.request, &mut plugins);
+                        ctx.reply(job, result);
+                    }
                     continue;
                 }
                 let worker = plugins
@@ -51,6 +72,8 @@ impl Workers {
                     ctx.reply(error.0, Err(anyhow!("音乐源线程已停止")));
                 }
             }
+            // Stop walking as soon as possible without joining a thread doing filesystem I/O.
+            cancel.store(true, Ordering::Relaxed);
         });
     }
 
@@ -90,24 +113,17 @@ impl Workers {
     }
 
     fn reply(&self, job: Job, result: Result<Value>) {
-        let value = result.map_err(|error| error.to_string());
-        if matches!(job.request.op.as_str(), "cloud-upload" | "cloud-download") {
-            let _ = self.cloud_reply.send(value);
+        let reply = Reply::from_job(job, result);
+        if matches!(reply.op.as_str(), "cloud-upload" | "cloud-download") {
+            let _ = self.cloud_reply.send(reply.value);
             return;
         }
-        let _ = self.out.send(Reply {
-            source: job.source,
-            op: job.request.op,
-            args: job.request.args,
-            generation: job.generation,
-            value,
-        });
+        let _ = self.out.send(reply);
     }
 
     fn local(
         &self,
         request: &Request,
-        cancel: &AtomicBool,
         plugins: &mut HashMap<String, PluginWorker>,
     ) -> Result<Value> {
         let op = request.op.as_str();
@@ -175,19 +191,6 @@ impl Workers {
         if op == "persist-downloads" {
             db.set("download-queue", args.clone())?;
             return Ok(Value::Null);
-        }
-        if op == "persist" {
-            db.set("queue", args["queue"].clone())?;
-            db.set("dark", args["dark"].clone())?;
-            return Ok(Value::Null);
-        }
-        if op == "scan" {
-            cancel.store(false, Ordering::Relaxed);
-            if let Some(p) = args["path"].as_str() {
-                db.add_folder(Path::new(p))?;
-            }
-            let warnings = db.scan(cancel)?;
-            return Ok(json!(warnings));
         }
         if op == "plugins" {
             return Ok(json!(plugin_list(&root.join("plugins"), &db)));

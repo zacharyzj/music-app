@@ -1,4 +1,6 @@
 import { Palette, LineEdit, ComboBox, Slider, ScrollView, ListView, CheckBox } from "std-widgets.slint";
+import { ActionButton } from "action-button.slint";
+import { EmptyState, EmptyKind } from "empty-state.slint";
 import { Theme } from "theme.slint";
 import { ContextClickArea, LibraryContextMenu } from "context-menu.slint";
 export { Theme }
@@ -15,6 +17,7 @@ export struct CardGroup {title:string,start:int,count:int,compact:bool}
 export enum PlayerMode { sequential, repeat-all, repeat-one, shuffle, heartbeat }
 export enum FavoriteState { no-track, unsupported, checking, retry, unliked, liked, adding, removing }
 export enum ImportStep { closed, form, confirm, matching, details }
+export enum PlaylistAction { create, rename, delete }
 export enum LocalPlaylistKind { none, custom, favorites }
 struct TrackDetails { title: string, artist: string, album: string, cover: image, duration: string, source: string, resource-id: string, availability: string, playable: bool, can-change-source: bool }
 export struct ImportCandidate { resource: string, title: string, detail: string }
@@ -77,20 +80,6 @@ component PlayerButton inherits IconButton {
         if !repeated { root.activated(); }
         return true;
     }
-}
-component ActionButton inherits Rectangle {
-    in property <string> text;
-    in property <bool> primary;
-    in property <bool> danger;
-    in property <bool> enabled:true;
-    callback clicked();
-    min-width:60px;preferred-width:label.preferred-width+30px;horizontal-stretch:0;
-    height:34px;border-radius:10px;
-    background:danger ? (touch.has-hover ? #d45a6e : #c4465b) : primary ? Theme.accent : touch.has-hover ? Theme.elevated.brighter(10%) : Theme.elevated;
-    opacity:enabled ? 1 : 0.4;
-    animate background {duration:140ms;}
-    label:=Text {text:root.text;font-size:13px;font-weight:600;color:root.danger ? #ffffff : root.primary ? Theme.on-accent : Theme.ink;horizontal-alignment:center;vertical-alignment:center;}
-    touch:=TouchArea {enabled:root.enabled;mouse-cursor:pointer;clicked=>{root.clicked();}}
 }
 component PluginCard inherits Rectangle {
     in property <string> title;
@@ -709,6 +698,10 @@ export component AppWindow inherits Window {
     in property <bool> playing;
     in property <bool> busy;
     in property <bool> has-error;
+    in property <bool> resolving;
+    in property <bool> scanning;
+    in property <bool> playlist-overview;
+    in property <string> page-error;
     in property <bool> more;
     in property <string> next-label:"加载更多";
     in-out property <float> position;
@@ -767,10 +760,10 @@ export component AppWindow inherits Window {
     callback row-action(int,string);
     callback row-playlist-add(int,int);
     callback row-playlist-create(int);
-    callback playlist-create-and-add(string) -> bool;
-    callback cancel-playlist-create();
+    callback submit-playlist-name(string) -> bool;
+    callback cancel-playlist-edit();
     callback open-playlist-folder();
-    in-out property <bool> show-playlist-create;
+    in-out property <bool> show-playlist-editor;
     callback queue-action(int,string);
     callback plugin-action(int,string);
     callback seek(float);
@@ -783,8 +776,10 @@ export component AppWindow inherits Window {
     public function toggle-mute() {
         root.set-player-volume(root.volume-level > 0 ? 0 : root.last-audible-volume);
     }
-    callback playlist-create(string);
-    callback playlist-manage(string,string);
+    callback manage-playlist(PlaylistAction);
+    in property <string> playlist-editor-title: "创建新歌单并加入";
+    in property <string> playlist-editor-submit: "创建并加入";
+    in-out property <string> playlist-editor-name;
     callback quality(string);
     forward-focus:keyboard;
     keyboard:=FocusScope {
@@ -795,7 +790,7 @@ export component AppWindow inherits Window {
         width: root.width - self.x - (root.mobile-platform ? root.safe-area-insets.right : 0px);
         height: root.height - self.y - (root.mobile-platform ? root.safe-area-insets.bottom : 0px);
         capture-key-pressed(event) => {
-            if TextInputInterface.text-input-focused || root.show-download-quality || root.show-playlist-create || root.show-remove-confirm || root.show-catalog || root.show-login || root.show-cloud-upload || root.import-step != ImportStep.closed
+            if TextInputInterface.text-input-focused || root.show-download-quality || root.show-playlist-editor || root.show-remove-confirm || root.show-catalog || root.show-login || root.show-cloud-upload || root.import-step != ImportStep.closed
                 || event.modifiers.alt || event.modifiers.meta || (event.modifiers.control && event.modifiers.shift) {
                 return reject;
             }
@@ -833,7 +828,7 @@ export component AppWindow inherits Window {
             if root.phone: HorizontalLayout {height:48px;padding-left:10px;padding-right:10px;spacing:8px;
                 ListIconButton {icon:@image-url("icons/queue.svg");description:root.mobile-menu ? "关闭导航" : "打开导航";clicked=>{root.mobile-menu=!root.mobile-menu;}}
                 Text {text:root.sources[root.source-index];color:Theme.ink;font-size:16px;font-weight:600;vertical-alignment:center;horizontal-stretch:1;}
-                if root.source-index == 0: ListIconButton {icon:@image-url("icons/plus.svg");description:"导入音乐文件";clicked=>{root.action("add-folder");}}
+                if root.source-index == 0: ListIconButton {icon:@image-url("icons/plus.svg");description:"导入音乐文件";enabled:!root.scanning;clicked=>{root.action("add-folder");}}
                 ListIconButton {icon:@image-url("icons/settings.svg");description:"设置与插件";clicked=>{root.mobile-menu=false;root.show-settings=!root.show-settings;}}
             }
             HorizontalLayout {spacing:0;height:keyboard.height - root.player-height - (root.phone ? 48px : 0px);
@@ -844,7 +839,7 @@ export component AppWindow inherits Window {
                             Text {text:"MUSIC";font-weight:800;font-size:23px;color:Theme.ink;vertical-alignment:center;}
                         }
                         if !root.compact: Text {text:"听见你的日常";font-size:11px;color:Theme.muted;height:16px;}
-                        ComboBox {model:root.sources;current-index<=>root.source-index;selected(v)=>{root.mobile-menu=false;root.select-source(self.current-index);}}
+                        ComboBox {min-width:0px;accessible-label:"切换音乐源";model:root.sources;current-index<=>root.source-index;selected(v)=>{root.mobile-menu=false;root.select-source(self.current-index);}}
                         if !root.compact: Text {text:root.video-feed ? "视频空间" : "音乐空间";font-size:11px;color:Theme.muted;height:26px;vertical-alignment:bottom;}
                         ScrollView {min-height:0px;vertical-stretch:1;VerticalLayout {spacing:5px;
                             for n[i] in root.nav: Rectangle {height:36px;border-radius:10px;background:root.nav-index==i&&!root.show-settings ? (Theme.dark ? #d6b6fa18 : #7953ac18) : nav-touch.has-hover ? Theme.elevated : transparent;
@@ -884,9 +879,9 @@ export component AppWindow inherits Window {
                     if root.show-global-search && !root.video-page: HorizontalLayout {height:32px;spacing:12px;
                         if !root.compact: Text {min-width:0px;overflow:elide;text:root.video-feed ? root.sources[root.source-index] : root.source-index==0?"YOUR MUSIC LIBRARY":"MADE FOR YOUR MOMENTS";font-size:root.video-feed ? 14px : 10px;color:Theme.muted;horizontal-stretch:1;vertical-alignment:center;}
                         if root.compact && !root.phone: Rectangle {horizontal-stretch:1;}
-                        LineEdit {width:root.phone ? max(100px,keyboard.width - (root.video-feed ? 68px : 166px)) : 245px;placeholder-text:root.video-feed ? "搜索视频、UP 主" : "搜索音乐、专辑、歌手";text<=>root.search-text;edited=>{root.suggest(self.text);}accepted=>{root.search(self.text,root.search-kind);}}
+                        LineEdit {width:root.phone ? max(100px,keyboard.width - (root.video-feed ? 68px : 172px)) : 245px;accessible-label:root.video-feed ? "搜索视频" : "搜索音乐";placeholder-text:root.video-feed ? "搜索视频、UP 主" : "搜索音乐、专辑、歌手";text<=>root.search-text;edited=>{root.suggest(self.text);}accepted=>{root.search(self.text,root.search-kind);}}
                         if !root.video-feed: ComboBox {width:92px;model:["歌曲","专辑","歌手","歌单"];current-index<=>root.search-kind;}
-                        IconButton {icon:@image-url("icons/search.svg");clicked=>{root.search(root.search-text,root.search-kind);}}
+                        ListIconButton {icon:@image-url("icons/search.svg");description:"搜索";clicked=>{root.search(root.search-text,root.search-kind);}}
                     }
                     if root.show-global-search && root.suggestions.length>0: HorizontalLayout {spacing:8px;for suggestion in root.suggestions: ActionButton {text:suggestion;clicked=>{root.search-text=suggestion;root.search(suggestion,root.search-kind);}}}
                     if root.show-update-notice && !root.show-settings: Rectangle {
@@ -907,6 +902,9 @@ export component AppWindow inherits Window {
                             description: root.cloud-busy ? "查看云盘上传进度" : "上传整张歌单到网易云云盘";
                             icon:@image-url("icons/cloud-upload.svg"); clicked=>{root.cloud-upload(false);}
                         }
+                        if root.playlist-overview && root.rows.length > 0 && !root.show-settings && !root.show-lyrics: ActionButton {
+                            text: "创建歌单"; primary: true; clicked => { root.manage-playlist(create); }
+                        }
                         if (root.source-index == 0 || root.remote-playlist) && !root.show-settings && !root.show-lyrics: ActionButton {
                             text:root.remote-playlist ? "导入到本地歌单" : "导入歌单"; clicked=>{root.import-action("open", 0);}
                         }
@@ -923,9 +921,10 @@ export component AppWindow inherits Window {
                     if !root.video-page && (root.show-settings || (root.video-feed
                         ? (root.busy && root.rows.length == 0) || (root.has-error && root.rows.length > 0)
                         : !root.home-page || root.busy || root.has-error)): Text {
-                        text: root.busy ? (root.video-feed ? "正在加载视频…" : "正在为你加载音乐…")
+                        text: root.scanning && root.show-settings ? "正在扫描本地音乐…"
+                            : root.busy ? (root.video-feed ? "正在加载视频…" : "正在为你加载音乐…")
                             : root.has-error ? root.status : root.show-settings ? "选择你喜欢的方式，打造自己的音乐空间" : root.status;
-                        color: root.has-error ? #e6a3ae : Theme.muted;
+                        color: root.has-error ? (Theme.dark ? #e6a3ae : #a03449) : Theme.muted;
                         overflow: elide; min-width: 0px; font-size: 12px; height: 18px;
                     }
                     if root.show-settings: settings-scroll := ScrollView {content-width:self.visible-width;
@@ -943,7 +942,13 @@ export component AppWindow inherits Window {
                         }
                         Rectangle {height:(root.compact ? 208px : 160px) + (root.supports-tray ? 48px : 0px) + (root.supports-mini-player ? 74px : 0px);border-radius:16px;background:Theme.panel;VerticalLayout {padding:20px;spacing:14px;
                             Text {text:"音乐与外观";color:Theme.ink;font-size:17px;font-weight:600;}
-                            HorizontalLayout {spacing:10px;ActionButton {text:root.mobile-platform ? "导入音乐" : "添加音乐目录";primary:true;clicked=>{root.action("add-folder");}}ActionButton {text:"重新扫描";clicked=>{root.action("scan");}}ActionButton {text:"取消扫描";clicked=>{root.action("cancel-scan");}}Rectangle{horizontal-stretch:1;}if !root.compact: CheckBox {text:"深色主题";checked<=>root.dark;}}
+                            HorizontalLayout {
+                                spacing: 10px;
+                                ActionButton { text: root.mobile-platform ? "导入音乐" : "添加音乐目录"; primary: true; enabled: !root.scanning; clicked => {root.action("add-folder");} }
+                                ActionButton { text: root.scanning ? "取消扫描" : "重新扫描"; clicked => { root.action(root.scanning ? "cancel-scan" : "scan"); } }
+                                Rectangle { horizontal-stretch: 1; }
+                                if !root.compact: CheckBox {text:"深色主题";checked<=>root.dark;}
+                            }
                             if root.compact: HorizontalLayout {Rectangle {horizontal-stretch:1;}CheckBox {text:"深色主题";checked<=>root.dark;}}
                             HorizontalLayout {spacing:12px;Text {text:"播放音质";color:Theme.muted;vertical-alignment:center;}ComboBox {width:150px;enabled:root.has-quality-setting;model:["跟随播放器","标准","高音质","无损","Hi-Res"];current-index:root.quality-index;selected(v)=>{root.quality(["follow","standard","high","lossless","hires"][self.current-index]);}}Rectangle{horizontal-stretch:1;}ActionButton {text:"退出当前账号";enabled:root.source-index>0&&!root.anonymous-source;clicked=>{root.action("logout");}}}
                             if root.supports-tray: HorizontalLayout {spacing:12px;
@@ -999,13 +1004,25 @@ export component AppWindow inherits Window {
                                 ActionButton {text:"卸载";clicked=>{root.plugin-action(i,"remove");}}
                             }
                         }}
-                        Rectangle {height:220px;border-radius:16px;background:Theme.panel;VerticalLayout {padding:20px;spacing:14px;
-                            Text {text:"本地歌单";color:Theme.ink;font-size:17px;font-weight:600;}
-                            HorizontalLayout {spacing:10px;pname:=LineEdit {placeholder-text:"输入新歌单名称";}ActionButton {text:"创建歌单";clicked=>{root.playlist-create(pname.text);pname.text="";}}}
-                            Text {text:"歌曲行的 ＋ 会加入下方选中的歌单或播放队列";color:Theme.muted;font-size:12px;}
-                            ComboBox {model:root.playlist-names;current-index<=>root.playlist-index;}
-                            HorizontalLayout {spacing:10px;ActionButton {text:"重命名选中歌单";clicked=>{root.playlist-manage(pname.text,"renamePlaylist");}}ActionButton {text:"删除选中歌单";clicked=>{root.playlist-manage("","deletePlaylist");}}Rectangle{horizontal-stretch:1;}}
-                        }}
+                        Rectangle {
+                            height: 220px;
+                            border-radius: 16px;
+                            background: Theme.panel;
+                            VerticalLayout {
+                                padding: 20px; spacing: 12px;
+                                HorizontalLayout {
+                                    Text { text: "本地歌单"; color: Theme.ink; font-size: 17px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                                    ActionButton { text: "创建歌单"; primary: true; clicked => { root.manage-playlist(create); } }
+                                }
+                                Text { text: "本地歌曲旁的 ＋ 将加入所选歌单或播放队列"; color: Theme.muted; font-size: 12px; wrap: word-wrap; min-width: 0px; }
+                                ComboBox { accessible-label: "选择歌曲添加位置"; model: root.playlist-names; current-index <=> root.playlist-index; }
+                                HorizontalLayout {
+                                    alignment: end; spacing: 10px;
+                                    ActionButton { text: "重命名"; enabled: root.playlist-index > 0; clicked => { root.manage-playlist(rename); } }
+                                    ActionButton { text: "删除歌单"; enabled: root.playlist-index > 0; danger: self.enabled; clicked => { root.manage-playlist(delete); } }
+                                }
+                            }
+                        }
                     }}
                     if !root.show-settings&&!root.show-lyrics: VerticalLayout {spacing:root.compact ? 10px : 16px;min-height:0px;
                         if root.video-feed && root.phone: HorizontalLayout {
@@ -1017,13 +1034,13 @@ export component AppWindow inherits Window {
                         }
                         if root.online-sources.length>0 && (root.online-sources.length>2 || root.can-filter): HorizontalLayout {
                             height:34px;spacing:10px;
-                            if root.online-sources.length>2: ComboBox {width:156px;model:root.online-sources;current-index<=>root.online-index;selected(v)=>{root.online-source(self.current-index);}}
+                            if root.online-sources.length>2: ComboBox {width:root.phone ? min(156px, keyboard.width - 166px) : 156px;model:root.online-sources;current-index<=>root.online-index;selected(v)=>{root.online-source(self.current-index);}}
                             if root.can-filter: ActionButton {text:"仅看免登录可下载";primary:root.guest-only;clicked=>{root.guest-only=!root.guest-only;root.filter-changed();}}
                             Rectangle {horizontal-stretch:1;}
                         }
                         if root.local-playlist: HorizontalLayout {
                             height:34px;spacing:8px;alignment:end;
-                            LineEdit {width:root.compact ? 160px : 216px;placeholder-text:"在歌单内搜索";accessible-label:"在歌单内搜索曲名、歌手或专辑";text<=>root.playlist-query;edited(v)=>{root.playlist-filter-changed();}}
+                            LineEdit {width:root.phone ? min(160px, keyboard.width - 148px) : root.compact ? 160px : 216px;placeholder-text:"在歌单内搜索";accessible-label:"在歌单内搜索曲名、歌手或专辑";text<=>root.playlist-query;edited(v)=>{root.playlist-filter-changed();}}
                             ComboBox {width:root.compact ? 120px : 156px;accessible-label:"按歌曲来源筛选";model:root.playlist-filter-sources;current-index<=>root.playlist-filter-index;selected(v)=>{root.playlist-filter-changed();}}
                         }
                         if root.page-tabs.length>0: HorizontalLayout {
@@ -1070,14 +1087,30 @@ export component AppWindow inherits Window {
                             }
                             menu(i,x,y) => { library-menu.open(x,y,i,false); }
                         }
-                        if !root.video-feed&&root.rows.length==0&&!root.busy: empty-panel:=Rectangle {border-radius:20px;background:Theme.panel;
-                            private property <bool> short-panel:self.height < (root.compact ? 200px : 300px);
-                            VerticalLayout {x:0px;y:0px;width:parent.width;height:parent.height;alignment:center;padding:empty-panel.short-panel ? 10px : root.compact ? 16px : 50px;spacing:empty-panel.short-panel ? 6px : root.compact ? 12px : 18px;
-                                if !empty-panel.short-panel: HorizontalLayout {alignment:center;height:root.compact ? 48px : 64px;Image {source:@image-url("icons/disc.svg");colorize:Theme.accent;width:root.compact ? 48px : 64px;height:self.width;}}
-                                Text {text:root.local-playlist ? (root.playlist-query != "" || root.playlist-filter-index > 0 ? "没有符合条件的歌曲" : "歌单里还没有歌曲") : root.can-filter&&root.guest-only?"当前结果中没有免登录可下载的歌曲":root.search-page?"没有找到匹配结果":root.source-index==0?"把喜欢的音乐，留在身边。":"此刻，这里还很安静。";color:Theme.ink;font-size:root.compact ? 18px : 23px;font-weight:600;wrap:word-wrap;min-width:0px;horizontal-alignment:center;}
-                                Text {text:root.local-playlist ? (root.playlist-query != "" || root.playlist-filter-index > 0 ? "可调整搜索词或来源筛选。" : root.local-playlist-kind == LocalPlaylistKind.favorites ? "点击本地音乐或本地歌单中歌曲旁的爱心，即可在这里查看。" : "可以导入歌单或从本地音乐添加歌曲。") : root.can-filter&&root.guest-only?"可关闭筛选查看其他录音。":root.search-page?"试试其他曲名或歌手名。":root.source-index==0?(root.mobile-platform ? "选择手机上的音乐文件，加入本地曲库。" : "添加音乐文件夹，让每一张唱片都有自己的位置。"):"试试搜索喜欢的音乐，或切换到其他页面。";color:Theme.muted;font-size:12px;wrap:word-wrap;min-width:0px;horizontal-alignment:center;}
-                                HorizontalLayout {alignment:center;if root.more: ActionButton {text:root.next-label;clicked=>{root.action("more");}}if root.source-index==0&&!root.search-page&&!root.local-playlist: ActionButton {text:root.mobile-platform ? "导入音乐" : "添加音乐目录";primary:true;clicked=>{root.action("add-folder");}}}
+                        if !root.video-feed && root.rows.length == 0: EmptyState {
+                            kind: root.busy ? EmptyKind.loading
+                                : root.page-error != "" ? EmptyKind.error
+                                : root.local-playlist && (root.playlist-query != "" || root.playlist-filter-index > 0) ? EmptyKind.filtered
+                                : root.local-playlist-kind == LocalPlaylistKind.favorites ? EmptyKind.favorites
+                                : root.local-playlist ? EmptyKind.playlist
+                                : root.can-filter && root.guest-only ? EmptyKind.guest
+                                : root.search-page ? EmptyKind.search
+                                : root.playlist-overview ? EmptyKind.playlists
+                                : root.source-index != 0 ? EmptyKind.online
+                                : root.scanning ? EmptyKind.scanning : EmptyKind.library;
+                            mobile: root.mobile-platform;
+                            detail: root.page-error;
+                            more-label: root.more && !root.busy ? root.next-label : "";
+                            create => { root.manage-playlist(create); }
+                            reset-filter => {
+                                root.playlist-query = "";
+                                root.playlist-filter-index = 0;
+                                root.playlist-filter-changed();
                             }
+                            show-all => { root.guest-only = false; root.filter-changed(); }
+                            return-to-list => { root.search-text = ""; root.navigate(root.nav-index); }
+                            browse => { root.navigate(0); }
+                            action(name) => { root.action(name); }
                         }
                         if !root.video-feed&&root.cards&&root.rows.length>0: cards-view:=ScrollView {content-width:self.width;VerticalLayout {spacing:22px;
                             if root.home-page: Rectangle {height:144px;border-radius:18px;clip:true;background:@linear-gradient(115deg,#302639,#20232f);
@@ -1117,123 +1150,133 @@ export component AppWindow inherits Window {
                         }}
                         if !root.video-feed&&!root.cards&&root.rows.length>0: VerticalLayout {spacing:6px;
                             HorizontalLayout {height:24px;padding-left:12px;padding-right:12px;spacing:root.compact ? 8px : 14px;if !root.phone: Text {text:"#";width:25px;color:Theme.muted;font-size:11px;}Text {text:"歌曲 / 歌手";min-width:0px;horizontal-stretch:1;color:Theme.muted;font-size:11px;}if !root.compact: Text {text:"专辑";width:130px;color:Theme.muted;font-size:11px;}if !root.phone: Text {text:"时长";width:48px;color:Theme.muted;font-size:11px;}Rectangle{width:root.actions-width;}}
-                            ScrollView {VerticalLayout {spacing:4px;
-                                for row[i] in root.rows: track-row := ContextMenuArea {
-                                    height:66px;enabled:root.mobile-platform && row.kind == "track";
-                                    private property <bool> current: row.resource != "" && row.resource == root.current-resource;
-                                    private property <bool> up-next: row.resource != "" && row.resource == root.next-resource && !self.current;
-                                    function open-context(x:length,y:length) {
-                                        if !root.mobile-platform {
-                                            if row.kind == "track" { library-menu.open(x,y,i,row.resource.starts-with("local:")); }
-                                            else if row.kind == "playlist" && row.resource.starts-with("local:") { library-menu.open(x,y,-1,false); }
-                                        }
+                            tracks := ListView {
+                                horizontal-scrollbar-policy: always-off;
+                                for i in (root.rows.length + (root.more ? 1 : 0)): Rectangle {
+                                    width: tracks.visible-width;
+                                    height: 70px;
+                                    if i == root.rows.length: ActionButton {
+                                        width: parent.width; y: 0px; text: root.next-label;
+                                        enabled: !root.busy; clicked => { root.action("more"); }
                                     }
-                                    Rectangle {border-radius:10px;background:row-touch.has-hover ? Theme.elevated : i/2==floor(i/2) ? Theme.panel.with-alpha(0.45) : transparent;}
-                                    ContextClickArea {
-                                        enabled:!root.mobile-platform && (row.kind == "track" || (row.kind == "playlist" && row.resource.starts-with("local:")));
-                                        context-request(x,y)=>{track-row.open-context(x,y);}
-                                    }
-                                    Menu {
-                                        MenuItem {title:"查看歌曲详情";activated=>{root.row-action(i,"details");}}
-                                        MenuItem {title:"下一首播放";enabled:!row.disabled && !track-row.current;activated=>{root.row-action(i,"play-next");}}
-                                        Menu {title:"加入本地歌单";
-                                            MenuItem {title:"创建新歌单并加入";activated=>{root.row-playlist-create(i);}}
-                                            for p in max(0,root.playlist-names.length - 1): MenuItem {
-                                                title:root.playlist-names[p + 1];activated=>{root.row-playlist-add(i,p);}
+                                    if i < root.rows.length: track-row := ContextMenuArea {
+                                        private property <Row> song: root.rows[i];
+                                        x: 0px; y: 0px; width: parent.width;
+                                        height:66px;enabled:root.mobile-platform && track-row.song.kind == "track";
+                                        private property <bool> current: track-row.song.resource != "" && track-row.song.resource == root.current-resource;
+                                        private property <bool> up-next: track-row.song.resource != "" && track-row.song.resource == root.next-resource && !self.current;
+                                        function open-context(x:length,y:length) {
+                                            if !root.mobile-platform {
+                                                if track-row.song.kind == "track" { library-menu.open(x,y,i,track-row.song.resource.starts-with("local:")); }
+                                                else if track-row.song.kind == "playlist" && track-row.song.resource.starts-with("local:") { library-menu.open(x,y,-1,false); }
                                             }
                                         }
-                                    }
-                                    row-touch:=ContextClickArea {
-                                        x:0px;y:0px;width:max(0px,parent.width - root.actions-width - 10px);height:parent.height;
-                                        private property <bool> can-switch-source: root.local-playlist && row.kind == "track" && row.disabled;
-                                        enabled:!row.disabled || self.can-switch-source;
-                                        mouse-cursor:self.can-switch-source ? pointer : default;
-                                        clicked=>{
-                                            if self.can-switch-source {root.row-action(i,"details");}
-                                            else if row.kind != "track" || (root.phone && !row.disabled) {root.row-action(i,"open");}
+                                        Rectangle {border-radius:10px;background:row-touch.has-hover ? Theme.elevated : i/2==floor(i/2) ? Theme.panel.with-alpha(0.45) : transparent;}
+                                        ContextClickArea {
+                                            enabled:!root.mobile-platform && (track-row.song.kind == "track" || (track-row.song.kind == "playlist" && track-row.song.resource.starts-with("local:")));
+                                            context-request(x,y)=>{track-row.open-context(x,y);}
                                         }
-                                        double-clicked=>{if !root.phone && row.kind == "track" && !row.disabled {root.row-action(i,"open");}}
-                                        context-request(x,y)=>{track-row.open-context(x,y);}
-                                        if self.can-switch-source: Tooltip {text:@markdown("单击切换播放来源");}
-                                    }
-                                    HorizontalLayout {padding:10px;spacing:root.compact ? 8px : 14px;
-                                        if !root.phone: Text {text:(i+1);width:25px;color:Theme.muted;font-size:11px;vertical-alignment:center;}
-                                        Cover {source:row.cover;width:44px;height:44px;border-radius:8px;}
-                                        VerticalLayout {horizontal-stretch:1;alignment:center;spacing:5px;
-                                            HorizontalLayout {spacing:6px;
-                                                if track-row.current || track-row.up-next: Text {
-                                                    text:track-row.current ? "当前" : "下一首";color:Theme.accent;font-size:11px;vertical-alignment:center;
+                                        Menu {
+                                            MenuItem {title:"查看歌曲详情";activated=>{root.row-action(i,"details");}}
+                                            MenuItem {title:"下一首播放";enabled:!track-row.song.disabled && !track-row.current;activated=>{root.row-action(i,"play-next");}}
+                                            Menu {title:"加入本地歌单";
+                                                MenuItem {title:"创建新歌单并加入";activated=>{root.row-playlist-create(i);}}
+                                                for p in max(0,root.playlist-names.length - 1): MenuItem {
+                                                    title:root.playlist-names[p + 1];activated=>{root.row-playlist-add(i,p);}
                                                 }
-                                                Text {text:row.title;color:row.disabled ? Theme.muted : track-row.current ? Theme.accent : Theme.ink;font-size:14px;font-weight:500;overflow:elide;min-width:0px;horizontal-stretch:1;}
                                             }
-                                            Text {text:row.subtitle;color:Theme.muted;font-size:11px;overflow:elide;min-width:0px;}
                                         }
-                                        if !root.compact: Text {text:row.album;width:130px;color:Theme.muted;font-size:11px;overflow:elide;vertical-alignment:center;}
-                                        if !root.phone: Text {text:row.duration;width:48px;color:Theme.muted;font-size:11px;vertical-alignment:center;}
-                                        HorizontalLayout {width:root.actions-width;spacing:root.compact ? 4px : 14px;alignment:end;
-                                            ListIconButton {
-                                                width:root.compact ? 28px : 36px;icon:@image-url("icons/play.svg");enabled:!row.disabled;
-                                                description:row.kind != "track" ? "打开详情" : row.disabled ? "这首歌暂时无法播放" : "播放这首歌";
-                                                clicked=>{root.row-action(i,"open");}
-                                                context-request(x,y)=>{track-row.open-context(x,y);}
+                                        row-touch:=ContextClickArea {
+                                            x:0px;y:0px;width:max(0px,parent.width - root.actions-width - 10px);height:parent.height;
+                                            private property <bool> can-switch-source: root.local-playlist && track-row.song.kind == "track" && track-row.song.disabled;
+                                            enabled:!track-row.song.disabled || self.can-switch-source;
+                                            mouse-cursor:self.can-switch-source ? pointer : default;
+                                            clicked=>{
+                                                if self.can-switch-source {root.row-action(i,"details");}
+                                                else if track-row.song.kind != "track" || (root.phone && !track-row.song.disabled) {root.row-action(i,"open");}
                                             }
-                                            if row.show-video: ListIconButton {
-                                                width:root.compact ? 28px : 36px;icon:@image-url("icons/video.svg");
-                                                description:"看视频";enabled:!row.disabled;
-                                                clicked=>{root.row-action(i,"video");}
-                                                context-request(x,y)=>{track-row.open-context(x,y);}
+                                            double-clicked=>{if !root.phone && track-row.song.kind == "track" && !track-row.song.disabled {root.row-action(i,"open");}}
+                                            context-request(x,y)=>{track-row.open-context(x,y);}
+                                            if self.can-switch-source: Tooltip {text:@markdown("单击切换播放来源");}
+                                        }
+                                        HorizontalLayout {padding:10px;spacing:root.compact ? 8px : 14px;
+                                            if !root.phone: Text {text:(i+1);width:25px;color:Theme.muted;font-size:11px;vertical-alignment:center;}
+                                            Cover {source:track-row.song.cover;width:44px;height:44px;border-radius:8px;}
+                                            VerticalLayout {horizontal-stretch:1;alignment:center;spacing:5px;
+                                                HorizontalLayout {spacing:6px;
+                                                    if track-row.current || track-row.up-next: Text {
+                                                        text:track-row.current ? "当前" : "下一首";color:Theme.accent;font-size:11px;vertical-alignment:center;
+                                                    }
+                                                    Text {text:track-row.song.title;color:track-row.song.disabled ? Theme.muted : track-row.current ? Theme.accent : Theme.ink;font-size:14px;font-weight:500;overflow:elide;min-width:0px;horizontal-stretch:1;}
+                                                }
+                                                Text {text:track-row.song.subtitle;color:Theme.muted;font-size:11px;overflow:elide;min-width:0px;}
                                             }
-                                            if row.kind == "track": ListIconButton {
-                                                width:root.compact ? 28px : 36px;icon:@image-url("icons/plus.svg");enabled:!row.disabled;
-                                                description:row.disabled ? "这首歌暂时不可用" : (root.local-playlist || row.resource.starts-with("local:")) && root.playlist-index > 0 && root.playlist-index < root.playlist-names.length
-                                                    ? "加入歌单「" + root.playlist-names[root.playlist-index] + "」" : "加入播放队列";
-                                                clicked=>{root.row-action(i,"add");}
-                                                context-request(x,y)=>{track-row.open-context(x,y);}
-                                            }
-                                            if row.show-download: ListIconButton {
-                                                width:root.compact ? 28px : 36px;enabled:!row.download-blocked;
-                                                active:row.download-state == TrackDownloadState.downloading;
-                                                opacity:self.enabled || self.active ? 1 : row.download-state == TrackDownloadState.ready ? 0.35 : 0.7;
-                                                icon: row.download-state == TrackDownloadState.queued ? @image-url("icons/clock.svg")
-                                                    : row.download-state == TrackDownloadState.downloading ? @image-url("icons/downloading.svg")
-                                                    : row.download-state == TrackDownloadState.saved ? @image-url("icons/check.svg")
-                                                    : row.download-state == TrackDownloadState.retry ? @image-url("icons/retry.svg")
-                                                    : @image-url("icons/download.svg");
-                                                description:row.download-hint;
-                                                clicked=>{root.row-action(i,"download");}
-                                                context-request(x,y)=>{track-row.open-context(x,y);}
-                                            }
-                                            if row.account-actions: ListIconButton {
-                                                width:root.compact ? 28px : 36px;active:row.liked;enabled:!row.like-pending;
-                                                icon:row.liked ? @image-url("icons/heart-filled.svg") : @image-url("icons/heart.svg");
-                                                description:row.kind == "album" ? "收藏专辑" : row.like-pending ? "正在更新喜欢状态" : root.local-playlist ? (row.liked ? "从本地喜欢移除" : "加入本地喜欢") : row.liked ? "取消喜欢" : "喜欢这首歌";
-                                                clicked=>{root.row-action(i,row.liked ? "unlike" : "like");}
-                                                context-request(x,y)=>{track-row.open-context(x,y);}
-                                            }
-                                            if root.local-playlist: ListIconButton {
-                                                width:root.compact ? 28px : 36px;icon:@image-url("icons/info.svg");description:"歌曲详情与换源";
-                                                clicked=>{root.row-action(i,"details");}
-                                                context-request(x,y)=>{track-row.open-context(x,y);}
-                                            }
-                                            if row.account-actions || root.local-playlist: ListIconButton {
-                                                width:root.compact ? 28px : 36px;icon:@image-url("icons/close.svg");
-                                                enabled:row.kind == "album" ? true
-                                                    : root.playlist-remove-mode ? (root.local-playlist || root.playlist-can-remove) && !row.remove-pending
-                                                    : row.liked && !row.like-pending;
-                                                description:row.kind == "album" ? "取消收藏专辑"
-                                                    : root.playlist-remove-mode ? (row.remove-pending ? "正在从歌单删除"
-                                                        : (root.local-playlist || root.playlist-can-remove) ? "从歌单删除这首歌"
-                                                        : root.playlist-remove-hint != "" ? root.playlist-remove-hint : "当前歌单不支持删除歌曲")
-                                                    : row.like-pending ? "正在更新喜欢状态"
-                                                    : row.liked ? "从喜欢的歌曲移除" : "这首歌还没加入喜欢";
-                                                clicked=>{root.row-action(i, row.kind == "album" ? "unlike" : root.playlist-remove-mode ? "remove" : "unlike");}
-                                                context-request(x,y)=>{track-row.open-context(x,y);}
+                                            if !root.compact: Text {text:track-row.song.album;width:130px;color:Theme.muted;font-size:11px;overflow:elide;vertical-alignment:center;}
+                                            if !root.phone: Text {text:track-row.song.duration;width:48px;color:Theme.muted;font-size:11px;vertical-alignment:center;}
+                                            HorizontalLayout {width:root.actions-width;spacing:root.compact ? 4px : 14px;alignment:end;
+                                                ListIconButton {
+                                                    width:root.compact ? 28px : 36px;icon:@image-url("icons/play.svg");enabled:!track-row.song.disabled;
+                                                    description:track-row.song.kind != "track" ? "打开详情" : track-row.song.disabled ? "这首歌暂时无法播放" : "播放这首歌";
+                                                    clicked=>{root.row-action(i,"open");}
+                                                    context-request(x,y)=>{track-row.open-context(x,y);}
+                                                }
+                                                if track-row.song.show-video: ListIconButton {
+                                                    width:root.compact ? 28px : 36px;icon:@image-url("icons/video.svg");
+                                                    description:"看视频";enabled:!track-row.song.disabled;
+                                                    clicked=>{root.row-action(i,"video");}
+                                                    context-request(x,y)=>{track-row.open-context(x,y);}
+                                                }
+                                                if track-row.song.kind == "track": ListIconButton {
+                                                    width:root.compact ? 28px : 36px;icon:@image-url("icons/plus.svg");enabled:!track-row.song.disabled;
+                                                    description:track-row.song.disabled ? "这首歌暂时不可用" : (root.local-playlist || track-row.song.resource.starts-with("local:")) && root.playlist-index > 0 && root.playlist-index < root.playlist-names.length
+                                                        ? "加入歌单「" + root.playlist-names[root.playlist-index] + "」" : "加入播放队列";
+                                                    clicked=>{root.row-action(i,"add");}
+                                                    context-request(x,y)=>{track-row.open-context(x,y);}
+                                                }
+                                                if track-row.song.show-download: ListIconButton {
+                                                    width:root.compact ? 28px : 36px;enabled:!track-row.song.download-blocked;
+                                                    active:track-row.song.download-state == TrackDownloadState.downloading;
+                                                    opacity:self.enabled || self.active ? 1 : track-row.song.download-state == TrackDownloadState.ready ? 0.35 : 0.7;
+                                                    icon: track-row.song.download-state == TrackDownloadState.queued ? @image-url("icons/clock.svg")
+                                                        : track-row.song.download-state == TrackDownloadState.downloading ? @image-url("icons/downloading.svg")
+                                                        : track-row.song.download-state == TrackDownloadState.saved ? @image-url("icons/check.svg")
+                                                        : track-row.song.download-state == TrackDownloadState.retry ? @image-url("icons/retry.svg")
+                                                        : @image-url("icons/download.svg");
+                                                    description:track-row.song.download-hint;
+                                                    clicked=>{root.row-action(i,"download");}
+                                                    context-request(x,y)=>{track-row.open-context(x,y);}
+                                                }
+                                                if track-row.song.account-actions: ListIconButton {
+                                                    width:root.compact ? 28px : 36px;active:track-row.song.liked;enabled:!track-row.song.like-pending;
+                                                    icon:track-row.song.liked ? @image-url("icons/heart-filled.svg") : @image-url("icons/heart.svg");
+                                                    description:track-row.song.kind == "album" ? "收藏专辑" : track-row.song.like-pending ? "正在更新喜欢状态" : root.local-playlist ? (track-row.song.liked ? "从本地喜欢移除" : "加入本地喜欢") : track-row.song.liked ? "取消喜欢" : "喜欢这首歌";
+                                                    clicked=>{root.row-action(i,track-row.song.liked ? "unlike" : "like");}
+                                                    context-request(x,y)=>{track-row.open-context(x,y);}
+                                                }
+                                                if root.local-playlist: ListIconButton {
+                                                    width:root.compact ? 28px : 36px;icon:@image-url("icons/info.svg");description:"歌曲详情与换源";
+                                                    clicked=>{root.row-action(i,"details");}
+                                                    context-request(x,y)=>{track-row.open-context(x,y);}
+                                                }
+                                                if track-row.song.account-actions || root.local-playlist: ListIconButton {
+                                                    width:root.compact ? 28px : 36px;icon:@image-url("icons/close.svg");
+                                                    enabled:track-row.song.kind == "album" ? true
+                                                        : root.playlist-remove-mode ? (root.local-playlist || root.playlist-can-remove) && !track-row.song.remove-pending
+                                                        : track-row.song.liked && !track-row.song.like-pending;
+                                                    description:track-row.song.kind == "album" ? "取消收藏专辑"
+                                                        : root.playlist-remove-mode ? (track-row.song.remove-pending ? "正在从歌单删除"
+                                                            : (root.local-playlist || root.playlist-can-remove) ? "从歌单删除这首歌"
+                                                            : root.playlist-remove-hint != "" ? root.playlist-remove-hint : "当前歌单不支持删除歌曲")
+                                                        : track-row.song.like-pending ? "正在更新喜欢状态"
+                                                        : track-row.song.liked ? "从喜欢的歌曲移除" : "这首歌还没加入喜欢";
+                                                    clicked=>{root.row-action(i, track-row.song.kind == "album" ? "unlike" : root.playlist-remove-mode ? "remove" : "unlike");}
+                                                    context-request(x,y)=>{track-row.open-context(x,y);}
+                                                }
                                             }
                                         }
                                     }
                                 }
-                                if root.more: ActionButton {text:root.next-label;enabled:!root.busy;clicked=>{root.action("more");}}
-                            }}
+                            }
                         }
                     }
                     if root.video-page: VerticalLayout {min-height:0px;spacing:8px;
@@ -1254,7 +1297,7 @@ export component AppWindow inherits Window {
                         }
                     }
                     if root.show-lyrics&&!root.show-settings&&!root.current-has-video: HorizontalLayout {spacing:root.compact ? 20px : 38px;
-                        VerticalLayout {width:root.compact ? 140px : 240px;alignment:center;spacing:18px;Cover {source:root.now-cover;width:parent.width;height:self.width;border-radius:20px;}Text {text:root.now-title;color:Theme.ink;font-size:root.compact ? 16px : 20px;font-weight:600;wrap:word-wrap;}Text {text:root.now-artist;color:Theme.muted;wrap:word-wrap;}}
+                        VerticalLayout {width:root.compact ? 140px : 240px;alignment:center;spacing:18px;Cover {source:root.now-cover;width:parent.width;height:self.width;border-radius:20px;}Text {text:root.now-title;color:Theme.ink;font-size:root.compact ? 16px : 20px;font-weight:600;wrap:word-wrap;}Text {text:root.resolving ? "正在加载音乐…" : root.now-artist;color:Theme.muted;wrap:word-wrap;}}
                         LyricsView {rows:root.lyric-rows;active-index:root.lyric-index;highlighted:root.lyric-highlighted;remaining:root.lyric-remaining;fallback:root.lyrics;}
                     }
                 }
@@ -1266,7 +1309,7 @@ export component AppWindow inherits Window {
                         Cover {source:root.now-cover;width:40px;height:40px;border-radius:9px;}
                         Rectangle {min-width:0px;horizontal-stretch:1;
                             VerticalLayout {alignment:center;Text {text:root.now-title;color:Theme.ink;font-weight:600;overflow:elide;}
-                                Text {text:root.now-artist;color:Theme.muted;font-size:11px;overflow:elide;}}
+                                Text {text:root.resolving ? "正在加载音乐…" : root.now-artist;color:Theme.muted;font-size:11px;overflow:elide;}}
                             TouchArea {clicked=>{root.mobile-menu=false;root.show-settings=false;root.show-lyrics=!root.show-lyrics;}}
                         }
                         ListIconButton {icon:root.mode-appearance.icon;description:root.playback-mode-name;clicked=>{root.action("cycle-mode");}}
@@ -1280,7 +1323,7 @@ export component AppWindow inherits Window {
                     }
                 }
                 HorizontalLayout {visible:!root.phone;padding-left:root.compact ? 16px : 25px;padding-right:root.compact ? 16px : 25px;padding-top:root.compact ? 10px : 16px;padding-bottom:12px;spacing:root.compact ? 16px : 25px;
-                    HorizontalLayout {width:root.compact ? 180px : 265px;spacing:root.compact ? 10px : 13px;Cover {source:root.now-cover;width:root.compact ? 48px : 62px;height:self.width;border-radius:12px;}VerticalLayout {alignment:center;spacing:6px;Text {text:root.now-title;color:Theme.ink;font-size:13px;font-weight:600;overflow:elide;min-width:0px;}Text {text:root.now-artist;color:Theme.muted;font-size:11px;overflow:elide;min-width:0px;}}}
+                    HorizontalLayout {width:root.compact ? 180px : 265px;spacing:root.compact ? 10px : 13px;Cover {source:root.now-cover;width:root.compact ? 48px : 62px;height:self.width;border-radius:12px;}VerticalLayout {alignment:center;spacing:6px;Text {text:root.now-title;color:Theme.ink;font-size:13px;font-weight:600;overflow:elide;min-width:0px;}Text {text:root.resolving ? "正在加载音乐…" : root.now-artist;color:Theme.muted;font-size:11px;overflow:elide;min-width:0px;}}}
                     VerticalLayout {horizontal-stretch:1;spacing:8px;
                         HorizontalLayout {alignment:center;spacing:root.compact ? 8px : 16px;height:42px;
                             mode-button := PlayerButton {
@@ -1370,17 +1413,27 @@ export component AppWindow inherits Window {
                         + (root.heartbeat-active ? " · 持续补充" : root.playback-mode == PlayerMode.shuffle && root.queue-next < 0 && root.queue.length > 1 ? " · 本轮结束后重排" : "");
                     color:Theme.muted;font-size:12px;overflow:elide;min-width:0px;
                 }
-                order-list := ScrollView {
+                order-list := ListView {
+                    horizontal-scrollbar-policy: always-off;
                     private property <int> current: root.queue-index;
+                    private property <length> row-step: 64px;
                     function follow() {
-                        self.content-y = clamp(-64px * max(0, self.current - 1), min(0px, self.visible-height - self.content-height), 0px);
+                        // Keep one preceding song in view when the panel has room.
+                        self.content-y = clamp(
+                            clamp(self.visible-height - self.row-step, 0px, self.row-step) - self.row-step * self.current,
+                            min(0px, self.visible-height - self.content-height), 0px);
                     }
                     changed current => { self.follow(); }
                     changed visible-height => { self.follow(); }
                     changed content-height => { self.follow(); }
-                    VerticalLayout {spacing:10px;padding-right:16px;
-                        for row[i] in root.queue: entry := Rectangle {
-                            height:54px;border-radius:8px;
+                    for row[i] in root.queue: Rectangle {
+                        width: order-list.visible-width;
+                        height: order-list.row-step;
+                        entry := Rectangle {
+                            x: 0px; y: 0px;
+                            width: max(0px, parent.width - 16px);
+                            height: parent.height - 10px;
+                            border-radius: 8px;
                             private property <bool> current: i == root.queue-index;
                             background:current ? Theme.accent.with-alpha(0.12) : transparent;
                             function open-context(x:length, y:length) {
@@ -1609,24 +1662,25 @@ export component AppWindow inherits Window {
             }
         }
     }
-    if root.show-playlist-create: Rectangle {
+    if root.show-playlist-editor: Rectangle {
         background:#90000000;
         TouchArea {}
-        create-playlist-dialog := FocusScope {
+        playlist-editor-dialog := FocusScope {
             width:min(parent.width - 32px, 380px);height:160px;
             x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;
             forward-focus:new-playlist-name;
             property <bool> invalid-name;
             function close() {
-                root.show-playlist-create = false;
+                root.show-playlist-editor = false;
+                root.playlist-editor-name = "";
                 keyboard.focus();
             }
             function submit() {
-                if root.playlist-create-and-add(new-playlist-name.text) {self.close();}
+                if root.submit-playlist-name(new-playlist-name.text) {self.close();}
                 else {self.invalid-name = true;}
             }
             function cancel() {
-                root.cancel-playlist-create();
+                root.cancel-playlist-edit();
                 self.close();
             }
             init=>{self.focus();}
@@ -1640,20 +1694,21 @@ export component AppWindow inherits Window {
             Rectangle {
                 background:Theme.panel;border-radius:16px;border-width:1px;border-color:Theme.muted.with-alpha(0.25);
                 VerticalLayout {padding:18px;spacing:12px;
-                    Text {text:"创建新歌单并加入";color:Theme.ink;font-size:19px;font-weight:600;}
+                    Text {text:root.playlist-editor-title;color:Theme.ink;font-size:19px;font-weight:600;}
                     new-playlist-name:=LineEdit {
+                        text <=> root.playlist-editor-name;
                         placeholder-text:"输入新歌单名称";
                         accessible-label:"新歌单名称";
-                        edited=>{create-playlist-dialog.invalid-name = false;}
-                        accepted=>{create-playlist-dialog.submit();}
+                        edited=>{playlist-editor-dialog.invalid-name = false;}
+                        accepted=>{playlist-editor-dialog.submit();}
                     }
                     HorizontalLayout {alignment:end;spacing:8px;
-                        if create-playlist-dialog.invalid-name: Text {
+                        if playlist-editor-dialog.invalid-name: Text {
                             text:"请输入新歌单名称";color:Theme.accent;font-size:12px;vertical-alignment:center;horizontal-stretch:1;
                         }
-                        ActionButton {text:"取消";clicked=>{create-playlist-dialog.cancel();}}
-                        ActionButton {text:"创建并加入";primary:true;enabled:new-playlist-name.text != "";
-                            clicked=>{create-playlist-dialog.submit();}
+                        ActionButton {text:"取消";clicked=>{playlist-editor-dialog.cancel();}}
+                        ActionButton {text:root.playlist-editor-submit;primary:true;enabled:new-playlist-name.text != "";
+                            clicked=>{playlist-editor-dialog.submit();}
                         }
                     }
                 }

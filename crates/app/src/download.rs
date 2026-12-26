@@ -299,6 +299,27 @@ pub struct Transfer {
     pub attribution: String,
 }
 
+// Rebuild once after a burst of successful downloads. Never hold the shared
+// library mutex during the catalog scan or make the UI wait for preparation.
+fn next_transfer<T>(
+    rx: &mpsc::Receiver<T>,
+    dirty: &mut bool,
+    idle: Duration,
+    prepare: impl FnOnce(),
+) -> Option<T> {
+    if *dirty {
+        match rx.recv_timeout(idle) {
+            Ok(job) => return Some(job),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                *dirty = false;
+                prepare();
+            }
+        }
+    }
+    rx.recv().ok()
+}
+
 pub(super) fn worker(
     directory: PathBuf,
     library: Arc<Mutex<Library>>,
@@ -307,7 +328,14 @@ pub(super) fn worker(
 ) -> mpsc::Sender<Transfer> {
     let (tx, rx) = mpsc::channel::<Transfer>();
     std::thread::spawn(move || {
-        for mut job in rx {
+        let mut dirty = false;
+        while let Some(mut job) = next_transfer(&rx, &mut dirty, Duration::from_secs(3), || {
+            if let Some(root) = directory.parent()
+                && let Err(error) = Library::open(root).and_then(|db| db.prepare_search())
+            {
+                eprintln!("Search index refresh after download failed: {error:#}");
+            }
+        }) {
             let result = fetch(&directory, &job, |bytes, total| {
                 let _ = progress.send(Progress {
                     key: job.item.key.clone(),
@@ -332,6 +360,7 @@ pub(super) fn worker(
                 }
                 Ok(json!(path))
             });
+            dirty |= result.is_ok();
             if out
                 .send(Reply {
                     source: job.item.key.source.clone(),
@@ -489,6 +518,29 @@ fn save(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_downloads_share_one_idle_refresh() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(1).unwrap();
+        tx.send(2).unwrap();
+        let mut dirty = true;
+        for n in 1..=2 {
+            assert_eq!(
+                next_transfer(&rx, &mut dirty, Duration::ZERO, || panic!("busy")),
+                Some(n)
+            );
+        }
+        assert!(dirty);
+        assert_eq!(
+            next_transfer(&rx, &mut dirty, Duration::ZERO, || tx.send(3).unwrap()),
+            Some(3)
+        );
+        assert!(!dirty);
+        drop(tx);
+        dirty = true;
+        assert!(next_transfer(&rx, &mut dirty, Duration::ZERO, || panic!("shutdown")).is_none());
+    }
     use music_core::{MusicSource, Request, ResourceKey};
     use music_library::Library;
     use serde_json::json;

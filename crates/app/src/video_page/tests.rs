@@ -501,7 +501,7 @@ fn video_status_tab_stays_selected_after_loading_more() -> Result<()> {
         })
         .to_vec();
     s.last = Request::new("browse", json!({"page":"bangumi:s3","offset":50}));
-    show_page_navigation(&ui, &mut s, vec![]);
+    crate::browse::show_page_navigation(&ui, &mut s, vec![]);
     assert_eq!(ui.get_page_tabs().row_count(), 4);
     assert_eq!(ui.get_page_tab_index(), 3);
     Ok(())

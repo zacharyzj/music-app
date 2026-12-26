@@ -38,7 +38,7 @@ windows-sys = {version="0.61",features=["Win32_Foundation","Win32_Graphics_Gdi",
 [dev-dependencies]
 keyring = "3"
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = {version="0.61",features=["Win32_Foundation","Win32_Graphics_Dwm","Win32_UI_WindowsAndMessaging"]}
+windows-sys = {version="0.61",features=["Win32_Foundation","Win32_Graphics_Dwm","Win32_System_ProcessStatus","Win32_System_Threading","Win32_UI_WindowsAndMessaging"]}
 [build-dependencies]
 cc = "1"
 slint-build = "=1.19.1"

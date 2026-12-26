@@ -11,7 +11,7 @@ impl UiState {
             .previous_available(|t| playable(t, &self.plugins))
     }
     pub(super) fn replace_queue_from_page(&mut self, selected: Option<&ResourceKey>) {
-        let items: Vec<_> = self
+        let items: QueueItems = self
             .items
             .iter()
             .filter(|i| i.kind == "track" && playable(i, &self.plugins))

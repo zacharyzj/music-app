@@ -2,6 +2,7 @@ use super::*;
 use anyhow::{Context, ensure};
 use rusqlite::TransactionBehavior;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 #[cfg(test)]
 mod tests;

@@ -1,3 +1,6 @@
+mod controller;
+
+pub(super) use controller::install;
 use music_core::{Item, Manifest, Page, ResourceKey};
 use std::collections::HashSet;
 
@@ -68,7 +71,7 @@ impl Search {
                     anonymous: false,
                     downloads: false,
                     likes: true,
-                    page_size: 100,
+                    page_size: music_library::PAGE_SIZE as u64,
                     next: Some(0),
                     pending: None,
                     error: None,
@@ -143,6 +146,11 @@ impl Search {
             .filter(|s| s.pending.is_some())
             .count()
     }
+
+    fn pending_offset(&self, source: &str) -> Option<u64> {
+        self.sources.iter().find(|s| s.id == source)?.pending
+    }
+
     pub fn more(&self, guest_only: bool) -> bool {
         self.scope(guest_only).any(|s| s.next.is_some())
     }
@@ -203,6 +211,92 @@ mod tests {
             downloadable: allowed,
             ..Item::default()
         }
+    }
+
+    #[test]
+    fn logout_reissues_only_the_pending_page_without_losing_results() -> anyhow::Result<()> {
+        use crate::*;
+
+        let mut state = UiState::new(
+            Default::default(),
+            Default::default(),
+            vec![plugin("account", &[], true)],
+        );
+        state.source = "account".into();
+        state.last = Request::new("search", json!({"query":"test","kind":"track"}));
+        state.online = Search::new(&state.plugins, &state.source, "track");
+        let (jobs, rx) = mpsc::channel();
+        let generation = AtomicU64::new(1);
+        for offset in [0, 50] {
+            state.request_pages(&jobs, &generation, false);
+            let original = rx.try_recv()?;
+            generation.fetch_add(1, Ordering::Relaxed);
+            state.resume_pending_search(&jobs, &generation);
+            let retry = rx.try_recv()?;
+            assert_eq!(retry.source, "account");
+            assert_eq!(retry.request.op, "search");
+            assert_eq!(retry.request.args["offset"], offset);
+            assert_eq!(retry.request.args, original.request.args);
+            assert_eq!(retry.generation, original.generation + 1);
+            let search = state.online.as_mut().unwrap();
+            search.accept(
+                "account",
+                offset,
+                Ok(Page {
+                    items: vec![track("account", &offset.to_string(), None)],
+                    more: true,
+                    ..Default::default()
+                }),
+            );
+            assert_eq!(search.pending(false), 0);
+            state.resume_pending_search(&jobs, &generation);
+            assert!(rx.try_recv().is_err());
+        }
+        assert_eq!(state.online.unwrap().items.len(), 2);
+        Ok(())
+    }
+
+    #[cfg(feature = "ui-smoke")]
+    #[test]
+    fn suggestions_follow_only_the_latest_edit_on_the_same_page() -> anyhow::Result<()> {
+        use crate::*;
+
+        let advance = test_ui::test_clock()?;
+        let ui = AppWindow::new()?;
+        let state = Rc::new(RefCell::new(UiState::new(
+            Default::default(),
+            Default::default(),
+            vec![plugin("account", &[], true)],
+        )));
+        state.borrow_mut().source = "account".into();
+        let generation = Arc::new(AtomicU64::new(1));
+        let (jobs, rx) = mpsc::channel();
+        install(&ui, state.clone(), jobs, generation.clone());
+        ui.set_suggestions(ModelRc::new(VecModel::from(vec!["旧建议".into()])));
+        ui.invoke_suggest("新歌".into());
+        assert_eq!(ui.get_suggestions().row_count(), 0);
+        advance(200);
+        ui.invoke_suggest("新歌榜".into());
+        advance(200);
+        assert!(rx.try_recv().is_err());
+        advance(200);
+        let suggestion = rx.try_recv()?;
+        assert_eq!(suggestion.request.op, "suggest");
+        assert_eq!(suggestion.request.args["query"], "新歌榜");
+
+        ui.invoke_suggest("切换页面".into());
+        generation.fetch_add(1, Ordering::Relaxed);
+        advance(400);
+        assert!(rx.try_recv().is_err());
+        ui.invoke_suggest("提交搜索".into());
+        ui.invoke_search(" 提交搜索 ".into(), 0);
+        let search = rx.try_recv()?;
+        assert_eq!(search.request.op, "search");
+        assert_eq!(search.request.args["query"], "提交搜索");
+        assert!(state.borrow().suggest_query.is_empty());
+        advance(400);
+        assert!(rx.try_recv().is_err());
+        Ok(())
     }
 
     #[test]

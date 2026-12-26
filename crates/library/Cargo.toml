@@ -12,5 +12,4 @@ lofty = "0.25"
 walkdir = "2"
 uuid = {version="1",features=["v4"]}
 url = "2"
-[dev-dependencies]
 tempfile = "3"

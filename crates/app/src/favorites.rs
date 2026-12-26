@@ -160,25 +160,74 @@ impl UiState {
         false
     }
 
+    // Only a plain local catalog page has one ordered batch of unique track IDs.
+    // Older replies, filtered playlists and player lookups can target any visible row.
+    fn local_like_page(&self, reply: &Reply, ids: &[Value]) -> Option<usize> {
+        if reply.generation == TRACK_SCOPE
+            || reply.source != "local"
+            || reply.args.get("trackSource").is_some()
+            || self.page_source != "local"
+            || self.online.is_some()
+            || !matches!(self.last.op.as_str(), "library" | "search" | "artist")
+        {
+            return None;
+        }
+        let offset = self.last.args["offset"].as_u64().unwrap_or(0);
+        let start = usize::try_from(offset).ok()?;
+        let page = self.items.get(start..)?;
+        (page.len() == ids.len()
+            && page.iter().zip(ids).all(|(item, id)| {
+                item.kind == "track"
+                    && item.key.source == "local"
+                    && id.as_str() == Some(item.key.id.as_str())
+            }))
+        .then_some(start)
+    }
+
     pub(super) fn finish_like_query(&mut self, ui: &AppWindow, reply: Reply) {
         let states = reply.value.as_ref().ok();
-        for id in reply.args["ids"]
+        let ids = reply.args["ids"]
             .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let page = self.local_like_page(&reply, ids);
+        let mut start = page.unwrap_or(0);
+        let cached = self.likes.len();
+        let current = self.now_playing.as_ref().map(FavoriteKey::of);
+        let mut affected = HashSet::new();
+        for id in ids.iter().filter_map(Value::as_str) {
             let key = FavoriteKey::from_reply(&reply, id);
-            if self.now_playing.as_ref().map(FavoriteKey::of).as_ref() == Some(&key) {
+            if current.as_ref() == Some(&key) {
                 self.checking_current_like = false;
             }
             if !self.pending_likes.contains(&key)
                 && let Some(on) = states.as_ref().and_then(|v| v[id].as_bool())
             {
-                self.likes.insert(key, on);
+                let previous = self.likes.insert(key, on);
+                if page.is_some() && previous.unwrap_or(false) == on {
+                    continue;
+                }
+                if previous.is_some() || start > cached {
+                    // Check earlier copies if a rescan shifted a track between pages
+                    // or earlier lookups haven't filled the cache yet.
+                    start = 0;
+                }
             }
+            affected.insert(id);
         }
-        self.refresh_hearts(ui);
+        ui.set_current_favorite(self.current_favorite());
+        if !affected.is_empty() {
+            let source = reply.args["trackSource"].as_str().unwrap_or(&reply.source);
+            let items = self
+                .items
+                .iter()
+                .enumerate()
+                .skip(start)
+                .filter(|(_, item)| {
+                    item.key.source == source && affected.contains(item.key.id.as_str())
+                });
+            self.refresh_heart_rows(ui, items);
+        }
     }
 
     pub(super) fn finish_like(
@@ -256,8 +305,16 @@ impl UiState {
 
     pub(super) fn refresh_hearts(&self, ui: &AppWindow) {
         ui.set_current_favorite(self.current_favorite());
+        self.refresh_heart_rows(ui, self.items.iter().enumerate());
+    }
+
+    fn refresh_heart_rows<'a>(
+        &self,
+        ui: &AppWindow,
+        items: impl Iterator<Item = (usize, &'a Item)>,
+    ) {
         let rows = ui.get_rows();
-        for (i, item) in self.items.iter().enumerate() {
+        for (i, item) in items {
             if item.kind != "track" {
                 continue;
             }
@@ -269,6 +326,8 @@ impl UiState {
                 && (row.liked != liked
                     || row.like_pending != pending
                     || row.remove_pending != remove_pending)
+                && row.resource == resource_label(&item.key)
+                && row.kind.as_str() == item.kind
             {
                 row.liked = liked;
                 row.like_pending = pending;
@@ -303,6 +362,7 @@ impl UiState {
         self.checking_current_like = false;
         ui.set_current_favorite(FavoriteState::NoTrack);
         ui.set_now_title("还没有正在播放的歌曲".into());
+        ui.set_resolving(false);
         ui.set_now_artist("".into());
         ui.set_now_cover(slint::Image::default());
     }
@@ -312,6 +372,32 @@ impl UiState {
 mod tests {
     use super::*;
 
+    struct CountedRows {
+        rows: ModelRc<Row>,
+        reads: Rc<Cell<usize>>,
+    }
+
+    impl Model for CountedRows {
+        type Data = Row;
+
+        fn row_count(&self) -> usize {
+            self.rows.row_count()
+        }
+
+        fn row_data(&self, index: usize) -> Option<Row> {
+            self.reads.set(self.reads.get() + 1);
+            self.rows.row_data(index)
+        }
+
+        fn set_row_data(&self, index: usize, row: Row) {
+            self.rows.set_row_data(index, row);
+        }
+
+        fn model_tracker(&self) -> &dyn slint::ModelTracker {
+            self.rows.model_tracker()
+        }
+    }
+
     fn reply(job: Job, value: std::result::Result<Value, String>) -> Reply {
         Reply {
             source: job.source,
@@ -320,6 +406,62 @@ mod tests {
             generation: job.generation,
             value,
         }
+    }
+
+    #[test]
+    fn catalog_lookup_reads_only_changed_rows_and_handles_repeated_or_moved_ids() -> Result<()> {
+        let _clock = test_ui::test_clock()?;
+        let ui = AppWindow::new()?;
+        let mut state = UiState::new(Queue::default(), Default::default(), vec![]);
+        let track = |id: usize| Item {
+            key: ResourceKey {
+                source: "local".into(),
+                id: id.to_string(),
+            },
+            kind: "track".into(),
+            ..Default::default()
+        };
+        let lookup = |ids, values| Reply {
+            source: "local".into(),
+            op: "isLiked".into(),
+            args: json!({"ids":ids}),
+            generation: 4,
+            value: Ok(values),
+        };
+        state.items = (0..102).map(track).collect();
+        state.last = Request::new("library", json!({"offset":100}));
+        state.likes.extend(
+            state.items[..100]
+                .iter()
+                .map(|item| (FavoriteKey::of(item), false)),
+        );
+        state.update_rows(&ui);
+        let rows = ui.get_rows();
+        let reads = Rc::new(Cell::new(0));
+        ui.set_rows(ModelRc::new(CountedRows {
+            rows: rows.clone(),
+            reads: reads.clone(),
+        }));
+        let page = || lookup(json!(["100", "101"]), json!({"100":true, "101":false}));
+        state.finish_like_query(&ui, page());
+        assert_eq!(reads.replace(0), 1);
+        assert!(rows.row_data(100).unwrap().liked);
+        state.finish_like_query(&ui, page());
+        assert_eq!(reads.get(), 0);
+
+        // Earlier page's reply arrived after the tail was appended.
+        state.finish_like_query(&ui, lookup(json!(["0"]), json!({"0":true})));
+        assert_eq!(reads.get(), 1);
+        assert!(rows.row_data(0).unwrap().liked);
+
+        // After a scan the next page may contain a second copy of a visible track.
+        state.items.push(track(0));
+        state.last.args["offset"] = json!(102);
+        state.update_rows(&ui);
+        state.finish_like_query(&ui, lookup(json!(["0"]), json!({"0":false})));
+        assert!(!ui.get_rows().row_data(0).unwrap().liked);
+        assert!(!ui.get_rows().row_data(102).unwrap().liked);
+        Ok(())
     }
 
     #[test]
